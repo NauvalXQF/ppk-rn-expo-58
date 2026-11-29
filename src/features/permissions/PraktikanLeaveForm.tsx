@@ -198,6 +198,7 @@ export function PraktikanLeaveForm({
 
       <FormField
         label="Alasan Izin"
+        required
         placeholder="Tuliskan alasan ketidakhadiran Anda secara jelas..."
         value={reason}
         onChangeText={(text) => {

@@ -10,6 +10,7 @@ import { Colors, FontFamily, FontSize, Radius, Spacing } from '@/constants/theme
 
 interface FormFieldProps extends TextInputProps {
   label: string;
+  required?: boolean;
   helperText?: string;
   error?: string;
   counter?: string;
@@ -18,6 +19,7 @@ interface FormFieldProps extends TextInputProps {
 
 export function FormField({
   label,
+  required = false,
   helperText,
   error,
   counter,
@@ -28,7 +30,10 @@ export function FormField({
   return (
     <View style={styles.container}>
       <View style={styles.labelRow}>
-        <Text style={styles.label}>{label}</Text>
+        <Text style={styles.label}>
+          {label}
+          {required ? <Text style={{ color: Colors.danger }}> *</Text> : null}
+        </Text>
         {counter ? <Text style={styles.counter}>{counter}</Text> : null}
       </View>
 

@@ -93,12 +93,14 @@ export function RekapScreen() {
           label="Rata-rata hadir"
           value={`${avgRate}%`}
           subInfo={`${sessions.length} sesi terdaftar`}
+          style={{ flex: 1 }}
         />
         <StatTile
           icon="bar-chart-2"
           label="Sesi dibuka"
           value={String(openCount)}
           subInfo={openCount > 0 ? 'Sedang aktif' : 'Tidak ada'}
+          style={{ flex: 1 }}
         />
       </View>
 

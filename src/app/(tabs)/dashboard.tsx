@@ -1,6 +1,3 @@
-import React, { useEffect, useState } from 'react';
-import { Redirect } from 'expo-router';
-import { StyleSheet, View } from 'react-native';
 import { ScreenContainer } from '@/components/ui/ScreenContainer';
 import { SkeletonCard, SkeletonTile } from '@/components/ui/SkeletonCard';
 import { Spacing } from '@/constants/theme';
@@ -16,6 +13,9 @@ import {
 import { useApp } from '@/store/app-context';
 import type { Laboratory } from '@/types/laboratory';
 import type { Praktikan } from '@/types/models';
+import { Redirect } from 'expo-router';
+import { useEffect, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
 
 export default function AslabDashboardScreen() {
   const { pengguna } = useAuth();
@@ -38,11 +38,18 @@ export default function AslabDashboardScreen() {
     return <Redirect href="/jadwal" />;
   }
 
+  const labIdByClassId = new Map(
+    state.kelas.map((k) => [k.id, (k as { labId?: string }).labId ?? k.id]),
+  );
+
   const classMembers = (state.pengguna ?? [])
     .filter((u): u is Praktikan => u.peran === 'praktikan')
     .flatMap((p) => {
       const ids = p.kelasIds && p.kelasIds.length > 0 ? p.kelasIds : [p.kelasId];
-      return ids.map((classId) => ({ classId, active: true }));
+      return ids.map((classId) => ({
+        classId: labIdByClassId.get(classId) ?? classId,
+        active: true,
+      }));
     });
 
   const metrics = calculateDashboardMetrics({

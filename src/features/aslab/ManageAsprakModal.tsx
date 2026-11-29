@@ -170,7 +170,7 @@ export function ManageAsprakModal({
               ) : (
                 <View style={styles.list}>
                   {assigned.map((item) => (
-                    <View key={item.uid} style={styles.rowCard}>
+                    <View key={item.id || item.uid} style={styles.rowCard}>
                       <View style={styles.rowInfo}>
                         <Text style={styles.rowName}>{item.nama}</Text>
                         <Text style={styles.rowMeta}>

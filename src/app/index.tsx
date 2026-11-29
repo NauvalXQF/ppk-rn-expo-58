@@ -213,6 +213,7 @@ export default function IndexRoute() {
                   <>
                     <FormField
                       label="Nama Lengkap"
+                      required
                       value={nama}
                       onChangeText={setNama}
                       placeholder="Contoh: Budi Santoso"
@@ -230,6 +231,7 @@ export default function IndexRoute() {
 
                 <FormField
                   label="Email"
+                  required
                   value={email}
                   onChangeText={setEmail}
                   placeholder="nama@kampus.ac.id"
@@ -240,31 +242,35 @@ export default function IndexRoute() {
 
                 <FormField
                   label="Password"
+                  required
                   value={password}
                   onChangeText={setPassword}
                   placeholder="Minimal 6 karakter"
                   secureTextEntry={!showPassword}
                   autoCapitalize="none"
                   rightAccessory={
-                    <Pressable
-                      onPress={() => setShowPassword((prev) => !prev)}
-                      hitSlop={8}
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        showPassword ? 'Sembunyikan password' : 'Tampilkan password'
-                      }
-                      style={styles.togglePassBtn}
-                    >
-                      <Text style={styles.togglePassText}>
-                        {showPassword ? 'Sembunyikan' : 'Tampilkan'}
-                      </Text>
-                    </Pressable>
+                    Platform.OS !== 'web' ? (
+                      <Pressable
+                        onPress={() => setShowPassword((prev) => !prev)}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          showPassword ? 'Sembunyikan password' : 'Tampilkan password'
+                        }
+                        style={styles.togglePassBtn}
+                      >
+                        <Text style={styles.togglePassText}>
+                          {showPassword ? 'Sembunyikan' : 'Tampilkan'}
+                        </Text>
+                      </Pressable>
+                    ) : undefined
                   }
                 />
 
                 {mode === 'daftar' ? (
                   <FormField
                     label="Konfirmasi Password"
+                    required
                     value={confirmPassword}
                     onChangeText={setConfirmPassword}
                     placeholder="Ulangi password"
