@@ -17,6 +17,7 @@ import { BulkInsertModal } from '@/features/aslab/BulkInsertModal';
 import { ManageAsprakModal } from '@/features/aslab/ManageAsprakModal';
 import { MemberTransferModal } from '@/features/aslab/MemberTransferModal';
 import { LabManagementModal } from '@/features/maps/LabManagementModal';
+import { PracticumCrudSection } from '@/features/practicum/PracticumCrudSection';
 import { useLaboratoryData } from '@/features/maps/useMapsData';
 import { NotificationBell } from '@/features/notifications/NotificationBell';
 import type { BulkType } from '@/services/aslab/bulkCsvService';
@@ -116,16 +117,10 @@ export default function KelolaLabScreen() {
     };
   }, []);
 
-  const managedIds = pengguna?.managedCourseIds;
-  const availableCourses = useMemo(() => {
-    const base = remoteCourses.length > 0 ? remoteCourses : DEFAULT_COURSES;
-    if (managedIds && managedIds.length > 0) {
-      const allowed = new Set(managedIds);
-      const filtered = base.filter((c) => allowed.has(c.id));
-      if (filtered.length > 0) return filtered;
-    }
-    return base;
-  }, [remoteCourses, managedIds]);
+  const availableCourses = useMemo(
+    () => (remoteCourses.length > 0 ? remoteCourses : DEFAULT_COURSES),
+    [remoteCourses],
+  );
   const [selectedLabId, setSelectedLabId] = useState<string>('');
   const [bulkModalType, setBulkModalType] = useState<BulkType | null>(null);
   const [transferModalVisible, setTransferModalVisible] = useState(false);
@@ -345,6 +340,9 @@ export default function KelolaLabScreen() {
             />
           </AppCard>
         </View>
+
+        {/* 4. Pengelolaan Kelas, Peserta, Jadwal, dan Sesi */}
+        <PracticumCrudSection />
       </View>
 
       {/* Bulk Insert Modal */}

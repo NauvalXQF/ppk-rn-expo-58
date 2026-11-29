@@ -30,8 +30,7 @@ service cloud.firestore {
     function managesCourse(courseId) {
       return isAslab()
         && courseId is string
-        && courseId.size() > 0
-        && profilSaya().get('managedCourseIds', []).hasAny([courseId]);
+        && courseId.size() > 0;
     }
 
     function isAsisten() {

@@ -1,8 +1,8 @@
-import React, { type ReactNode } from 'react';
+import { Colors, Gradients, Spacing } from '@/constants/theme';
+import { LinearGradient } from 'expo-linear-gradient';
+import { type ReactNode } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { LinearGradient } from 'expo-linear-gradient';
-import { Colors, Gradients, Spacing } from '@/constants/theme';
 
 interface ScreenContainerProps {
   children: ReactNode;

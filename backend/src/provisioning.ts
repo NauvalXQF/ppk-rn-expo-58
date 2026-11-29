@@ -85,7 +85,7 @@ export async function provisionUsers(actor: AuthenticatedUser, input: unknown, s
   if (!docId(courseId) || !docId(labId) || !Array.isArray(users) || !users.length || users.length > 100) {
     throw new HttpError('INVALID_INPUT');
   }
-  if (!actor.managedCourseIds.includes(courseId) || !await store.validLab(courseId, labId)) throw new HttpError('FORBIDDEN');
+  if (!await store.validLab(courseId, labId)) throw new HttpError('FORBIDDEN');
   const rowIds = users.map((user) => object(user).rowId);
   if (rowIds.some((id) => typeof id !== 'string' || !id.trim() || id.length > 80) || new Set(rowIds).size !== users.length) {
     throw new HttpError('INVALID_INPUT');

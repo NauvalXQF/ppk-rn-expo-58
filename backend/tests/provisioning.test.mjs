@@ -47,7 +47,8 @@ test('uses Auth UID, reports conflicting rows and resumes a partial creation', a
   account.disabled = true;
   assert.equal((await provisionUsers(actor, { ...request, users: [row] }, adapter, true))[0].outcome, 'conflict');
   assert.equal(account.disabled, true);
-  await assert.rejects(provisionUsers({ ...actor, managedCourseIds: [] }, request, adapter), { code: 'FORBIDDEN' });
+  assert.equal((await provisionUsers({ ...actor, managedCourseIds: [] }, request, adapter))[0].outcome, 'existing');
+  await assert.rejects(provisionUsers(actor, request, { ...adapter, async validLab() { return false; } }), { code: 'FORBIDDEN' });
   await assert.rejects(provisionUsers({ ...actor, role: 'asprak' }, request, adapter, true), { code: 'FORBIDDEN' });
 });
 
