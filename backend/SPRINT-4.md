@@ -49,7 +49,7 @@ Provisioning menerima sampai 100 baris **dan** mengikuti batas body Express 16 K
 
 ## Persiapan Rules dan data lama
 
-- Periksa `users.managedCourseIds` terhadap dokumen `courses`. Backfill `laboratories.courseId`, `classes.praktikumId`, dan `labAssignments.courseId` setelah mencocokkan sumber akademik dan relasi kelas, lab, serta penugasan. Dokumen tanpa scope yang dapat dibuktikan melalui field wajib perlu ditangani oleh pengelola data sebelum dapat diedit dari klien.
+- Backfill `laboratories.courseId`, `classes.praktikumId`, dan `labAssignments.courseId` setelah mencocokkan sumber akademik dan relasi kelas, lab, serta penugasan. Dokumen yang relasinya belum dapat diverifikasi perlu diperiksa oleh pengelola data sebelum diedit dari klien.
 - Cocokkan jadwal lama dengan kelas dan mata kuliah. Normalisasi `jamMulai` dan `jamSelesai` ke `HH:mm` serta lengkapi field jadwal wajib sebelum mengedit atau mengarsipkan dokumen lama. Periksa referensi kelas/jadwal pada sesi dan pertahankan jejak waktu historis. Jalankan migrasi melalui proses tim yang disetujui setelah cadangan dan verifikasi.
 - Uji Rules di loopback dengan proyek `demo-ppk-rules` dan set `PPK_RULES_EMULATOR_PORT` ke port emulator. Roadmap deploy Rules tetap melalui review tim.
 
@@ -71,3 +71,26 @@ Status deny atau failure dapat berasal dari satu percobaan dalam order Snap yang
 - `.easignore` mengecualikan `backend/`, file environment lokal, dan pola kredensial. Pengecualian spesifik mengikutsertakan `google-services.json` dari checkout lokal. Simpan service account dan private key di luar repository dan arsip build. Kelola credential FCM V1 pada proyek EAS tim melalui akun yang berwenang. [Panduan .easignore](https://docs.expo.dev/build-reference/easignore/#adding-files-to-your-project-upload-with-easignore)
 - Pada environment EAS untuk profil build yang dipakai, isi enam variabel `EXPO_PUBLIC_FIREBASE_*` sesuai `.env.example` dan `EXPO_PUBLIC_API_BASE_URL` dengan origin HTTPS yang dijangkau perangkat. Untuk profil saat ini, periksa environment `development`, `preview`, dan `production` sesuai jenis build. Variabel `EXPO_PUBLIC_*` masuk ke bundle klien. [Variabel environment EAS](https://docs.expo.dev/eas/environment-variables/usage/)
 - Setelah FCM tersedia, buat dan pasang development build Android baru. Aktifkan PAYMENT_NOTIFICATION_WORKER=true untuk ketiga event pembayaran. Worker mengirim push dan aplikasi menampilkan audit serta menangani tap. Uji ketiganya dalam keadaan foreground, background, dan cold start pada perangkat fisik.
+## Katalog mata kuliah dan migrasi laboratorium
+
+Kelola Lab menampilkan lab aktif pada filter **Semua**, termasuk lab lama yang belum punya `courseId`. Membuat lab memerlukan dokumen mata kuliah aktif dengan `kode` dan `nama` yang valid di koleksi `courses`. Aslab mengelola semua mata kuliah. Field lama `managedCourseIds` dipertahankan sebagai metadata. Provisioning dan keputusan izin tetap memeriksa role serta relasi dokumen masing-masing.
+
+### Menyiapkan katalog
+
+Jalankan dari folder `backend/`. Untuk uji lokal, arahkan `FIRESTORE_EMULATOR_HOST` ke emulator loopback dan pilih proyek demo.
+
+```powershell
+$env:FIRESTORE_EMULATOR_HOST = '127.0.0.1:8797'
+node ./scripts/seed-courses.mjs --project=demo-ppk-rules
+node ./scripts/seed-courses.mjs --project=demo-ppk-rules --apply
+```
+
+Untuk Firestore aktif, pengelola yang berwenang memakai Application Default Credentials dan memberikan project ID yang sudah diverifikasi. Tinjau dry-run dengan perintah yang sama tanpa `--apply`. Tambahkan `--apply` hanya setelah tim menyetujui perubahan data. Script hanya membuat dokumen katalog resmi yang belum ada. Dokumen existing, termasuk mata kuliah nonaktif, dipertahankan.
+
+### Audit dan perbaikan data lama
+
+1. Siapkan ekspor data dan audit baca-saja. Cocokkan `courses/{courseId}` dengan katalog akademik. Periksa `id`, `kode`, `nama`, `aktif`, serta kebijakan toleransi dan denda. Catat entri yang hilang, tidak aktif, atau tidak lengkap.
+2. Temukan Lab B dan Lab D dengan **ID dokumen**, lalu minta PM mengonfirmasi **ID mata kuliah resmi per lab** dan kelas pasangannya. Cocokkan nama, kode, dan gedung dengan katalog. Nama lab saja belum cukup untuk menentukan mata kuliah.
+3. Untuk setiap lab yang dipetakan, cek `laboratories/{labId}.courseId` dan `classes/{labId}`. Kelas pasangan harus memakai `labId` yang sama serta `praktikumId` yang cocok. Periksa jadwal, sesi, dan keanggotaan yang merujuk ke kelas itu sebelum memperbaiki data. Catat kelas duplikat atau relasi silang untuk review.
+4. Periksa `users/{uid}` terhadap UID Firebase Auth, role kanonis `aslab`, serta role anggota. Cocokkan `labAssignments/{labId}_{uid}`, `courseId`, `active`, dan ringkasan `laboratories.asprakUids`. Pertahankan UID, identitas akademik, dan seluruh histori presensi serta pembayaran.
+5. Tinjau daftar perubahan dan uji terhadap salinan emulator. Setelah persetujuan, pengelola berwenang dapat memperbaiki relasi yang sudah terverifikasi melalui Admin SDK dalam batch per lab dan kelas. Verifikasi tampilan, assignment, provisioning, dan integritas histori sesudahnya.
