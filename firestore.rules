@@ -298,7 +298,7 @@ service cloud.firestore {
       allow create: if validClass(request.resource.data);
       allow update: if managesCourse(resource.data.get('praktikumId', null))
         && request.resource.data.praktikumId == resource.data.praktikumId
-        && (!('labId' in resource.data) || request.resource.data.labId == resource.data.labId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['labId'])
         && validClass(request.resource.data);
       allow delete: if false;
     }
@@ -343,37 +343,18 @@ service cloud.firestore {
 
     match /practicumInitialization/demo {
       allow get: if isAslab();
-      allow create: if isAslab()
-        && request.resource.data.keys().hasOnly(['initializedBy', 'initializedAt'])
-        && request.resource.data.initializedBy == request.auth.uid
-        && request.resource.data.initializedAt == request.time;
     }
 
     match /schedules/{scheduleId} {
-      function validSchedule(data) {
-        let kelas = classAfter(data.classId);
-        return data.keys().hasAll(['classId', 'praktikumId', 'hari', 'jamMulai', 'jamSelesai', 'ruang', 'topik'])
-          && data.keys().hasOnly([
-            'classId', 'praktikumId', 'hari', 'jamMulai', 'jamSelesai', 'startAt', 'endAt',
-            'ruang', 'labId', 'topik', 'archived', 'createdBy', 'createdAt', 'updatedAt'
-          ])
-          && isDocumentId(data.classId) && isDocumentId(data.praktikumId)
-          && data.praktikumId == kelas.praktikumId
-          && consistentLab(data, kelas, data.praktikumId)
-          && (managesCourse(data.praktikumId) || isAssignedAsprak(data.classId))
-          && validTimeRange(data)
-          && data.get('startAt', data.jamMulai) == data.jamMulai
-          && data.get('endAt', data.jamSelesai) == data.jamSelesai;
-      }
-
       allow read: if isAslab()
         || isAssignedAsprak(resource.data.classId)
         || (isPraktikan() && isAnggotaKelas(resource.data.classId));
-      allow create: if validSchedule(request.resource.data);
-      allow update: if request.resource.data.classId == resource.data.classId
-        && request.resource.data.praktikumId == resource.data.get('praktikumId', request.resource.data.praktikumId)
-        && validSchedule(request.resource.data);
-      allow delete: if false;
+      // The authenticated backend writes schedules and checks the complete active calendar.
+      allow create, update, delete: if false;
+    }
+
+    match /scheduleCoordination/{id} {
+      allow read, write: if false;
     }
 
     match /sessions/{sessionId} {
@@ -388,6 +369,18 @@ service cloud.firestore {
         return !('labId' in jadwal) || data.get('labId', kelas.get('labId', null)) == jadwal.labId;
       }
 
+      function canScheduleSessionInLab(data, kelas) {
+        let path = /databases/$(database)/documents/labAssignments/$(data.classId + '_' + request.auth.uid);
+        return isAslab() || (
+          isAssignedAsprak(data.classId)
+          && data.get('labId', kelas.get('labId', null)) == data.classId
+          && get(path).data.get('labId', null) == data.classId
+          && get(path).data.get('classId', data.classId) == data.classId
+          && get(path).data.get('courseId', kelas.praktikumId) == kelas.praktikumId
+          && labMatchesCourse(data.classId, kelas.praktikumId)
+        );
+      }
+
       function validSessionCreate(data) {
         let kelas = classAfter(data.classId);
         let jadwal = getAfter(/databases/$(database)/documents/schedules/$(data.scheduleId)).data;
@@ -397,7 +390,9 @@ service cloud.firestore {
           && jadwal.get('praktikumId', kelas.praktikumId) == kelas.praktikumId
           && matchesScheduleLab(data, kelas, jadwal)
           && consistentLab(data, kelas, kelas.praktikumId)
+          && canScheduleSessionInLab(data, kelas)
           && validSessionTime(data)
+          && jadwalMulaiWib(data) >= request.time
           && data.createdAt == request.time && data.updatedAt == request.time;
       }
 
@@ -438,8 +433,9 @@ service cloud.firestore {
         let kelas = classAfter(data.classId);
         return data.topik is string && data.topik.size() > 0
           && data.ruang is string && data.ruang.size() > 0
-          && (!data.diff(resource.data).affectedKeys().hasAny(['labId', 'courseId'])
-            || (consistentLab(data, kelas, kelas.praktikumId)
+          && (!data.diff(resource.data).affectedKeys().hasAny(['labId', 'courseId', 'labNama', 'labCoordinates', 'radiusMeters'])
+            || (canScheduleSessionInLab(data, kelas)
+              && consistentLab(data, kelas, kelas.praktikumId)
               && (!('scheduleId' in data)
                 || matchesScheduleLab(data, kelas,
                   getAfter(/databases/$(database)/documents/schedules/$(data.scheduleId)).data))))
@@ -457,6 +453,8 @@ service cloud.firestore {
                 'tanggal', 'jamMulai', 'jamSelesai', 'startAt', 'endAt', 'updatedAt'
               ])
               && validSessionTime(data)
+              && canScheduleSessionInLab(data, kelas)
+              && jadwalMulaiWib(data) >= request.time
             )
           );
       }

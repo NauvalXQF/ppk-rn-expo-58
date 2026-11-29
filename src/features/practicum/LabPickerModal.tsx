@@ -28,7 +28,7 @@ interface LabPickerModalProps {
   laboratories: Laboratory[];
   selectedLabId?: string;
   onSelectLab: (lab: Laboratory) => void;
-  onSelectManual: () => void;
+  onSelectManual?: () => void;
   onClose: () => void;
 }
 
@@ -157,7 +157,7 @@ export function LabPickerModal({
               }}
             />
 
-            <Pressable
+            {onSelectManual ? <Pressable
               accessibilityRole="button"
               onPress={() => {
                 onSelectManual();
@@ -168,7 +168,7 @@ export function LabPickerModal({
               <Text style={styles.manualBtnText}>
                 Input Manual (Tanpa Tautan Lab)
               </Text>
-            </Pressable>
+            </Pressable> : null}
           </SafeAreaView>
         </View>
       </View>

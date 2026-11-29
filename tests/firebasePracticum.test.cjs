@@ -8,12 +8,13 @@ const ts = require('typescript');
 
 const asisten = { id: 'auth-asisten', peran: 'aslab', nama: 'Asisten Uji' };
 const praktikan = { id: 'auth-praktikan', peran: 'praktikan', nama: 'Praktikan Uji', kelasId: '' };
+const wibDay = (offset) => new Date(Date.now() + (offset * 24 + 7) * 3_600_000).toISOString().slice(0, 10);
 const inputSesi = {
   kelasId: 'kelas-a', scheduleId: 'jadwal-a', topik: 'React Native',
-  ruang: 'Lab 3', tanggal: '2026-11-25', jamMulai: '10:00', jamSelesai: '12:00',
+  ruang: 'Lab 3', tanggal: wibDay(1), jamMulai: '10:00', jamSelesai: '12:00',
 };
 
-function setup(initial = {}) {
+function setup(initial = {}, postSchedule = async () => { throw new Error("Unexpected schedule request"); }) {
   const docs = new Map(Object.entries(initial));
   const listeners = new Map();
   const user = { uid: praktikan.id, email: 'uji@example.test', displayName: null };
@@ -81,6 +82,7 @@ function setup(initial = {}) {
     const module = { exports: {} };
     const nativeRequire = createRequire(file);
     const requireSource = (id) => {
+      if (id === '@/services/scheduleApi') return { postSchedule };
       if (id === 'firebase/firestore') return firestore;
       if (id === 'firebase/app') return { getApps: () => [{}], getApp: () => ({}) };
       if (id === 'firebase/auth') {
@@ -104,67 +106,6 @@ function setup(initial = {}) {
   });
   return { docs, emit, listeners, user, load, service: load('services/practicumService') };
 }
-
-test('first and concurrent seed creates only initial classes, schedules and sessions', async () => {
-  const { docs, service } = setup({ 'courses/praktikum-ppk': { aktif: true } });
-  await assert.rejects(() => service.seedInitialDataToFirestore(praktikan), /asisten/i);
-  await Promise.all([
-    service.seedInitialDataToFirestore({ ...asisten, managedCourseIds: ['praktikum-ppk'] }, { onlyWhenSessionsEmpty: true }),
-    service.seedInitialDataToFirestore(asisten),
-  ]);
-  assert.ok(docs.has('classes/kelas-a'));
-  assert.ok(docs.has('schedules/jadwal-a'));
-  assert.equal(docs.get('sessions/sesi-1').asistenUid, asisten.id);
-  assert.equal(docs.get('sessions/sesi-1').status, 'closed');
-  assert.equal([...docs.keys()].filter((ref) => ref.startsWith('sessions/')).length, 5);
-  assert.ok([...docs.keys()].every((ref) => !ref.startsWith('classMembers/')));
-});
-
-test('automatic demo initialization is scoped to an active demo course for aslab', async () => {
-  const { docs, service } = setup({ 'courses/praktikum-ppk': { aktif: false } });
-  const auto = { onlyWhenSessionsEmpty: true };
-  await service.seedInitialDataToFirestore({ ...asisten, managedCourseIds: ['praktikum-ppk'] }, auto);
-  assert.deepEqual([...docs.keys()], ['courses/praktikum-ppk']);
-  docs.set('courses/praktikum-ppk', { aktif: true });
-  await service.seedInitialDataToFirestore({ ...asisten, managedCourseIds: ['course-other'] }, auto);
-  assert.ok(docs.has('practicumInitialization/demo'));
-});
-
-test('automatic initialization skips a database with an existing session, including archived sessions', async () => {
-  const existing = { 'sessions/sesi-existing': { status: 'closed', archived: true } };
-  const { docs, service } = setup(existing);
-  await service.seedInitialDataToFirestore(asisten, { onlyWhenSessionsEmpty: true });
-  assert.deepEqual(Object.fromEntries(docs), existing);
-});
-
-test('seed preserves existing documents and does not recreate missing data after initialization', async () => {
-  const existing = {
-    'classes/kelas-a': { nama: 'Kelas Existing' },
-    'schedules/jadwal-a': { classId: 'kelas-a', ruang: 'Existing' },
-    'sessions/sesi-1': { status: 'closed', archived: true, closedAt: 'existing' },
-    'classMembers/kelas-a_auth-praktikan': { active: false },
-  };
-  const { docs, service } = setup(existing);
-  await service.seedInitialDataToFirestore(asisten);
-  for (const [ref, value] of Object.entries(existing)) assert.deepEqual(docs.get(ref), value);
-  assert.ok(docs.has('sessions/sesi-2'));
-  docs.delete('sessions/sesi-2');
-  const initialized = [...docs];
-  await service.seedInitialDataToFirestore(asisten);
-  assert.deepEqual([...docs], initialized);
-});
-
-test('initialization skips absent child fixtures under archived classes and schedules', async () => {
-  const { docs, service } = setup({
-    'classes/kelas-a': { archived: true },
-    'schedules/jadwal-b': { classId: 'kelas-b', archived: true },
-  });
-  await service.seedInitialDataToFirestore(asisten);
-  assert.equal(docs.has('schedules/jadwal-a'), false);
-  assert.equal(docs.has('sessions/sesi-1'), false);
-  assert.equal(docs.has('sessions/sesi-4'), false);
-  assert.deepEqual(docs.get('schedules/jadwal-b'), { classId: 'kelas-b', archived: true });
-});
 
 test('assistant session listener emits empty results and waits on pending writes', () => {
   const { service, emit } = setup({ 'sessions/sesi-1': { ...inputSesi, status: 'open' } });
@@ -291,14 +232,14 @@ test('assistant session lifecycle preserves relations, audit history and archive
   await assert.rejects(() => service.saveSessionToFirestore(praktikan, inputSesi), /asisten/i);
   const { id } = await service.saveSessionToFirestore(asisten, { ...inputSesi, scheduleId: undefined });
   const ref = 'sessions/' + id;
-  await service.saveSessionToFirestore(asisten, { ...inputSesi, id, tanggal: '2026-11-26' });
+  await service.saveSessionToFirestore(asisten, { ...inputSesi, id, tanggal: wibDay(2) });
   await assert.rejects(() => service.saveSessionToFirestore(asisten, { ...inputSesi, id, kelasId: 'kelas-b' }));
   await assert.rejects(() => service.saveSessionToFirestore(asisten, { ...inputSesi, id, scheduleId: 'jadwal-b' }));
   await service.updateSessionStatusInFirestore(asisten, id, 'open');
   await assert.rejects(() => service.deleteSessionFromFirestore(asisten, id));
   await assert.rejects(() => service.saveSessionToFirestore(asisten, { ...inputSesi, id }));
   await service.saveSessionToFirestore({ ...asisten, id: 'other-assistant' }, {
-    ...inputSesi, id, scheduleId: undefined, tanggal: '2026-11-26', topik: 'Topik Baru',
+    ...inputSesi, id, scheduleId: undefined, tanggal: wibDay(2), topik: 'Topik Baru',
   });
   await service.updateSessionStatusInFirestore(asisten, id, 'closed');
   await assert.rejects(() => service.updateSessionStatusInFirestore(asisten, id, 'open'));
@@ -313,6 +254,52 @@ test('assistant session lifecycle preserves relations, audit history and archive
   assert.equal(docs.get(ref).archived, true);
   assert.ok(docs.has(ref + '/attendances/' + praktikan.id));
   await assert.rejects(() => service.saveSessionToFirestore(asisten, { ...inputSesi, id }));
+});
+
+test('session service rejects manual past and invalid dates while preserving old metadata edits', async () => {
+  const { service, docs } = setup({
+    'classes/kelas-a': {},
+    'schedules/jadwal-a': { classId: 'kelas-a' },
+  });
+  await assert.rejects(() => service.saveSessionToFirestore(asisten, { ...inputSesi, tanggal: wibDay(-1) }), /sebelum hari ini/);
+  await assert.rejects(() => service.saveSessionToFirestore(asisten, { ...inputSesi, tanggal: '2099-02-31' }), /kalender yang valid/);
+  const current = await service.saveSessionToFirestore(asisten, { ...inputSesi, tanggal: wibDay(1) });
+  await assert.rejects(() => service.saveSessionToFirestore(asisten, { ...inputSesi, id: current.id, tanggal: wibDay(-1) }), /sebelum hari ini/);
+  const path = 'sessions/' + current.id;
+  docs.set(path, { ...docs.get(path), tanggal: wibDay(-1) });
+  await service.saveSessionToFirestore(asisten, { ...inputSesi, id: current.id, tanggal: wibDay(-1), topik: 'Koreksi' });
+  assert.equal(docs.get(path).topik, 'Koreksi');
+  await assert.rejects(() => service.saveSessionToFirestore(asisten, {
+    ...inputSesi, id: current.id, tanggal: wibDay(-1), jamMulai: '09:00',
+  }), /sebelum hari ini/);
+});
+
+test('session start uses the exact WIB minute against a controlled clock', () => {
+  const { validateSessionStart } = setup().load('utils/date');
+  const now = new Date('2030-01-02T10:00:00+07:00');
+  assert.throws(() => validateSessionStart('2030-01-02', '09:59', now), /sudah berlalu/);
+  assert.doesNotThrow(() => validateSessionStart('2030-01-02', '10:00', now));
+  assert.throws(() => validateSessionStart('2030-01-02', '10:00', new Date(+now + 1)), /sudah berlalu/);
+  assert.doesNotThrow(() => validateSessionStart('2030-01-02', '10:01', now));
+  assert.doesNotThrow(() => validateSessionStart('2030-01-03', '00:00', now));
+  const midnight = new Date('2030-01-03T00:00:00+07:00');
+  assert.throws(() => validateSessionStart('2030-01-02', '23:59', midnight), /sebelum hari ini/);
+  assert.doesNotThrow(() => validateSessionStart('2030-01-03', '00:00', midnight));
+});
+
+test('calendar minimum and session date switch at 00:00 WIB for dates with explicit non-WIB offsets', () => {
+  const { getTodayWibDateString, canSelectCalendarDate, validateSessionDate } = setup().load('utils/date');
+  const prior = new Date('2026-11-30T08:59:59-08:00');
+  const midnight = new Date('2026-11-30T09:00:00-08:00');
+  assert.equal(getTodayWibDateString(prior), '2026-11-30');
+  assert.equal(getTodayWibDateString(midnight), '2026-12-01');
+  assert.equal(canSelectCalendarDate('2026-11-29', '2026-11-30', prior), false);
+  assert.equal(canSelectCalendarDate('2026-11-30', '2026-11-30', prior), true);
+  assert.equal(canSelectCalendarDate('2026-11-30', '2026-11-30', midnight), false);
+  assert.equal(canSelectCalendarDate('2026-11-30', undefined, midnight), true);
+  assert.throws(() => validateSessionDate('2026-11-30', midnight), /sebelum hari ini/);
+  assert.doesNotThrow(() => validateSessionDate('2026-12-01', midnight));
+  assert.doesNotThrow(() => validateSessionDate('2026-12-02', midnight));
 });
 
 test('session creation resolves a schedule pinned to the class laboratory in manual room mode', async () => {
@@ -330,10 +317,17 @@ test('schedule and session CRUD persist and map labId and geofence snapshot meta
   const { docs, service, emit } = setup({
     'classes/kelas-a': { archived: false },
     'schedules/jadwal-a': { classId: 'kelas-a', archived: false },
+  }, async (uid, body) => {
+    assert.equal(uid, asisten.id);
+    assert.equal(body.action, 'save');
+    assert.equal(body.classId, 'kelas-a');
+    assert.equal(body.labId, 'lab-bd');
+    assert.equal(body.jamMulai, '10:00');
+    docs.set('schedules/jadwal-lab', { ...body, ruang: 'Lab Basis Data', createdBy: uid });
+    return { ...body, id: 'jadwal-lab' };
   });
 
   const savedSchedule = await service.saveScheduleToFirestore(asisten, {
-    id: 'jadwal-lab',
     kelasId: 'kelas-a',
     hari: 'Rabu',
     jamMulai: '10:00',

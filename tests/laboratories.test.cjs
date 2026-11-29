@@ -609,7 +609,12 @@ test('the Firestore activity adapter excludes archived, cancelled, and malformed
     onSessions: ({ items }) => assert.deepEqual(items.map(({ id, labId }) => [id, labId]), [
       ['valid', 'lab-a'], ['missing-lab', ''], ['space-padded-lab', ' lab-a '], ['invalid-path', ''],
     ]),
-    onSchedules: ({ items }) => assert.deepEqual(items.map(({ id }) => id), ['valid', 'weekly']),
+    onSchedules: ({ items }) => {
+      assert.deepEqual(items.map(({ id }) => id), ['valid', 'weekly', 'mixed']);
+      assert.equal(items[2].start, details.startAt);
+      assert.equal(items[2].end, details.endAt);
+      assert.equal('weekday' in items[2], false);
+    },
   });
   try {
     listeners.sessions(snapshot([
@@ -625,6 +630,7 @@ test('the Firestore activity adapter excludes archived, cancelled, and malformed
     listeners.schedules(snapshot([
       ['valid', details],
       ['weekly', weekly],
+      ['mixed', { ...weekly, startAt: details.startAt, endAt: details.endAt }],
       ['cancelled', { ...details, status: 'cancelled' }],
       ['archived', { ...details, archived: true }],
       ['bad-date', { ...weekly, startAt: '2026-02-30T10:00:00' }],

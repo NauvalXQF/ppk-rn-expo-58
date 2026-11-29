@@ -234,10 +234,15 @@ test('scoped Firestore writes against the local emulator', {
   const waktu = { jamMulai: '08:00', jamSelesai: '10:00' };
   const schedule = { classId, praktikumId: courseId, hari: 'Senin', ruang: 'Lab', topik: 'Topik', ...waktu };
   const timestamps = () => ({ createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  const day = (offset) => new Date(Date.now() + (offset * 24 + 7) * 3_600_000).toISOString().slice(0, 10);
+  const onDate = (tanggal) => ({ tanggal, startAt: tanggal + 'T08:00:00', endAt: tanggal + 'T10:00:00' });
+  const atClock = (tanggal, jamMulai, jamSelesai) => ({
+    tanggal, jamMulai, jamSelesai, startAt: tanggal + 'T' + jamMulai + ':00', endAt: tanggal + 'T' + jamSelesai + ':00',
+  });
   const session = {
     classId, labId: classId, courseId, praktikumId: courseId, scheduleId, status: 'closed',
     openedAt: null, closedAt: null, archived: false, topik: 'Topik', ruang: 'Lab', ...waktu,
-    tanggal: '2026-11-28', startAt: '2026-11-28T08:00:00', endAt: '2026-11-28T10:00:00',
+    ...onDate(day(1)),
   };
   const sessionPath = (key) => 'sessions/' + namespace + '-' + key;
   const assignmentId = classId + '_' + asprakUid;
@@ -334,18 +339,18 @@ test('scoped Firestore writes against the local emulator', {
     await denied(updateDoc(doc(asprak, 'labAssignments', assignmentId), { active: false }));
   });
 
-  await t.test('schedules require known fields and ordered HH:mm times', async () => {
-    await setDoc(doc(asprak, 'schedules', scheduleId), {
+  await t.test('schedule mutations, including overlapping writes and coordination writes, require the backend', async () => {
+    await setDoc(doc(admin, 'schedules', scheduleId), {
       ...schedule, startAt: '08:00', endAt: '10:00', ...timestamps(),
     });
-    await updateDoc(doc(aslab, 'schedules', scheduleId), { topik: 'Topik baru', updatedAt: serverTimestamp() });
-    for (const patch of [
-      { jamMulai: '8:00' }, { jamMulai: '10:00' }, { jamMulai: '11:00' },
-      { startAt: '09:00' }, { extra: true }, { classId: foreignClass }, { labId: foreignClass },
-    ]) {
-      await denied(updateDoc(doc(aslab, 'schedules', scheduleId), patch));
+    for (const actor of [aslab, asprak, student, anonymous]) {
+      await denied(setDoc(doc(actor, 'schedules', scheduleId + '-overlap'), schedule));
+      await denied(updateDoc(doc(actor, 'schedules', scheduleId), { topik: 'Topik baru', updatedAt: serverTimestamp() }));
+      await denied(updateDoc(doc(actor, 'schedules', scheduleId), { archived: true }));
+      await denied(setDoc(doc(actor, 'scheduleCoordination/writes'), { updatedAt: serverTimestamp() }));
     }
-    await denied(setDoc(doc(student, 'schedules', scheduleId + '-student'), schedule));
+    assert.equal((await getDocFromServer(doc(asprak, 'schedules', scheduleId))).data().topik, schedule.topik);
+    await denied(setDoc(doc(aslab, 'practicumInitialization/demo'), { initializedBy: aslabUid, initializedAt: serverTimestamp() }));
   });
 
   await t.test('session creation requires an active class, matching references and server timestamps', async () => {
@@ -355,7 +360,7 @@ test('scoped Firestore writes against the local emulator', {
     for (const patch of [
       { classId: 'missing' }, { classId: foreignClass }, { scheduleId: 'missing' }, { labId: foreignClass },
       { courseId: foreignCourse }, { createdAt: forged }, { updatedAt: forged }, { jamSelesai: '07:30' },
-      { tanggal: '28-11-2026' }, { startAt: '2026-11-28T06:00:00' }, { endAt: null },
+      { tanggal: '28-11-2026' }, { startAt: day(1) + 'T06:00:00' }, { endAt: null },
     ]) {
       await denied(setDoc(doc(aslab, sessionPath('unavailable')), { ...session, ...timestamps(), ...patch }));
     }
@@ -365,13 +370,81 @@ test('scoped Firestore writes against the local emulator', {
     const secondLabId = namespace + '-second-lab';
     await setDoc(doc(aslab, 'classes', standaloneClassId), { nama: 'Kelas', praktikumId: courseId });
     await setDoc(doc(aslab, 'laboratories', secondLabId), lab);
-    await setDoc(doc(aslab, 'schedules', standaloneScheduleId), {
+    // A lab link may be established on create, but adding it to a legacy
+    // class would silently remap existing schedules outside the backend.
+    const legacyPair = namespace + '-legacy-pair';
+    await setDoc(doc(aslab, 'classes', legacyPair), { nama: 'Kelas legacy', praktikumId: courseId });
+    await setDoc(doc(aslab, 'laboratories', legacyPair), lab);
+    await denied(updateDoc(doc(aslab, 'classes', legacyPair), { labId: legacyPair }));
+    await updateDoc(doc(aslab, 'classes', legacyPair), { nama: 'Kelas legacy baru' });
+    await setDoc(doc(admin, 'schedules', standaloneScheduleId), {
       ...schedule, classId: standaloneClassId, labId: classId,
     });
     const standalone = { ...session, classId: standaloneClassId, scheduleId: standaloneScheduleId };
     await denied(setDoc(doc(aslab, sessionPath('different-lab')), { ...standalone, labId: secondLabId, ...timestamps() }));
     await setDoc(doc(aslab, sessionPath('matching-lab')), { ...standalone, ...timestamps() });
     await denied(updateDoc(doc(aslab, sessionPath('matching-lab')), { labId: secondLabId, updatedAt: serverTimestamp() }));
+  });
+
+  await t.test('server rejects past or impossible dates and preserves historical session operations', async () => {
+    const create = { ...session, ...timestamps() };
+    await denied(setDoc(doc(aslab, sessionPath('yesterday')), { ...create, ...onDate(day(-1)) }));
+    await denied(setDoc(doc(aslab, sessionPath('impossible')), { ...create, ...onDate('2099-02-31') }));
+    const wibNow = new Date(Date.now() + 7 * 3_600_000).toISOString();
+    const localDay = wibNow.slice(0, 10);
+    if (wibNow.slice(11, 19) > '00:00:00') {
+      await denied(setDoc(doc(aslab, sessionPath('past-today')), { ...create, ...atClock(localDay, '00:00', '23:59') }));
+    }
+    // There is no valid future same-day interval in the last two minutes.
+    if (wibNow.slice(11, 16) < '23:57') {
+      await setDoc(doc(aslab, sessionPath('today')), { ...create, ...atClock(localDay, '23:58', '23:59') });
+    }
+    await setDoc(doc(asprak, sessionPath('tomorrow')), { ...create, ...onDate(day(1)) });
+    await denied(updateDoc(doc(asprak, sessionPath('tomorrow')), { ...onDate(day(-1)), updatedAt: serverTimestamp() }));
+    if (wibNow.slice(11, 19) > '00:00:00') {
+      await denied(updateDoc(doc(asprak, sessionPath('tomorrow')), { ...atClock(localDay, '00:00', '23:59'), updatedAt: serverTimestamp() }));
+    }
+    await updateDoc(doc(asprak, sessionPath('tomorrow')), { ...onDate(day(2)), updatedAt: serverTimestamp() });
+    const oldPath = sessionPath('history');
+    await setDoc(doc(admin, oldPath), { ...session, ...onDate(day(-1)), status: 'open',
+      openedAt: new Date(Date.now() - 60_000) });
+    assert.equal((await getDocFromServer(doc(student, oldPath))).data().tanggal, day(-1));
+    await updateDoc(doc(asprak, oldPath), { status: 'closed', closedAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    await updateDoc(doc(aslab, oldPath), { topik: 'Koreksi topik', updatedAt: serverTimestamp() });
+    await updateDoc(doc(aslab, oldPath), { archived: true, updatedAt: serverTimestamp() });
+    assert.equal((await getDocFromServer(doc(aslab, oldPath))).data().topik, 'Koreksi topik');
+    const oldUnopened = sessionPath('unopened-history');
+    await setDoc(doc(admin, oldUnopened), { ...session, ...onDate(day(-1)) });
+    await denied(updateDoc(doc(aslab, oldUnopened), {
+      jamSelesai: '11:00', endAt: day(-1) + 'T11:00:00', updatedAt: serverTimestamp(),
+    }));
+    await updateDoc(doc(aslab, oldUnopened), { topik: 'Koreksi sesi lama', updatedAt: serverTimestamp() });
+    await updateDoc(doc(aslab, oldUnopened), { archived: true, updatedAt: serverTimestamp() });
+  });
+
+  await t.test('Asprak may schedule only in a verified physical assignment while historical metadata stays editable', async () => {
+    const ordinaryClass = namespace + '-assignment-class';
+    const alternateLab = namespace + '-assignment-other-lab';
+    const alternateSchedule = namespace + '-assignment-schedule';
+    const ref = doc(admin, 'labAssignments', ordinaryClass + '_' + asprakUid);
+    await setDoc(doc(admin, 'classes', ordinaryClass), { nama: 'Kelas lama', praktikumId: courseId });
+    await setDoc(doc(admin, 'laboratories', ordinaryClass), lab);
+    await setDoc(doc(admin, 'laboratories', alternateLab), lab);
+    await setDoc(doc(admin, 'schedules', alternateSchedule), { ...schedule, classId: ordinaryClass });
+    const data = { ...session, classId: ordinaryClass, scheduleId: alternateSchedule, labId: ordinaryClass };
+    const path = sessionPath('assignment');
+    await setDoc(ref, { uid: asprakUid, classId: ordinaryClass, courseId, active: true });
+    await denied(setDoc(doc(asprak, path), { ...data, ...timestamps() }));
+    await setDoc(ref, { ...assignment, labId: ordinaryClass, active: false });
+    await denied(setDoc(doc(asprak, path), { ...data, ...timestamps() }));
+    await setDoc(ref, { ...assignment, labId: ordinaryClass });
+    await denied(setDoc(doc(asprak, path), { ...data, labId: alternateLab, ...timestamps() }));
+    await denied(setDoc(doc(anonymous, path), { ...data, ...timestamps() }));
+    await setDoc(doc(asprak, path), { ...data, ...timestamps() });
+    await denied(updateDoc(doc(asprak, path), { labId: alternateLab, updatedAt: serverTimestamp() }));
+    await updateDoc(doc(aslab, path), { labId: alternateLab, updatedAt: serverTimestamp() });
+    await denied(updateDoc(doc(asprak, path), { ...onDate(day(2)), updatedAt: serverTimestamp() }));
+    await updateDoc(doc(asprak, path), { topik: 'Metadata tetap sah', updatedAt: serverTimestamp() });
   });
 
   await t.test('only authorized Aslab or Asprak can archive unopened or closed sessions', async () => {

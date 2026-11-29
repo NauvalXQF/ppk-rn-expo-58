@@ -583,7 +583,7 @@ test('T-23: approved leave produces excused absence (izin), keeps jumlahHadir ex
 
 test('T-14, T-16, T-07: asprak is strictly scoped to active labAssignments and blocked from class/member management', async () => {
   const { docs, load, emitKey, activeListenerKeys } = setupFirestoreHarness({
-    'classes/lab-ppk-a': { nama: 'Lab PPK A', archived: false },
+    'classes/lab-ppk-a': { nama: 'Lab PPK A', archived: false, praktikumId: 'praktikum-ppk', labId: 'lab-ppk-a' },
     'classes/lab-ppk-b': { nama: 'Lab PPK B', archived: false },
     'schedules/jadwal-a': { classId: 'lab-ppk-a', archived: false },
     'schedules/jadwal-b': { classId: 'lab-ppk-b', archived: false },
@@ -613,7 +613,7 @@ test('T-14, T-16, T-07: asprak is strictly scoped to active labAssignments and b
     subscribeAsistenLeaves,
   } = load('services/permissionService');
 
-  // 1. Asprak cannot manage classes, members, or demo seeding (SRS-03 AC-4 / T-16)
+  // 1. Asprak cannot manage classes or members (SRS-03 AC-4 / T-16)
   await assert.rejects(
     () => practicum.saveClassToFirestore(asprakA, { nama: 'Kelas Baru' }),
     /Aslab/,
@@ -631,10 +631,6 @@ test('T-14, T-16, T-07: asprak is strictly scoped to active labAssignments and b
       }),
     /Aslab/,
   );
-  await assert.rejects(
-    () => practicum.seedInitialDataToFirestore(asprakA),
-    /Aslab/,
-  );
 
   // 2. Asprak can create & open sessions on assigned lab-ppk-a (inheriting lab policy),
   //    but is rejected on unassigned lab-ppk-b
@@ -644,7 +640,7 @@ test('T-14, T-16, T-07: asprak is strictly scoped to active labAssignments and b
     labId: 'lab-ppk-a',
     topik: 'Sesi Lab A',
     ruang: 'Lab PPK A',
-    tanggal: '2026-11-25',
+    tanggal: new Date(Date.now() + 31 * 3_600_000).toISOString().slice(0, 10),
     jamMulai: '10:00',
     jamSelesai: '12:00',
   });
@@ -660,7 +656,7 @@ test('T-14, T-16, T-07: asprak is strictly scoped to active labAssignments and b
         scheduleId: 'jadwal-b',
         topik: 'Sesi Lab B',
         ruang: 'Lab PPK B',
-        tanggal: '2026-11-25',
+        tanggal: new Date(Date.now() + 31 * 3_600_000).toISOString().slice(0, 10),
         jamMulai: '13:00',
         jamSelesai: '15:00',
       }),
@@ -669,6 +665,7 @@ test('T-14, T-16, T-07: asprak is strictly scoped to active labAssignments and b
 
   // 3. Realtime listener subscribes only to active assignment and reacts to transfer (T-07)
   const seenLabs = [];
+  const seenSchedulingLabs = [];
   const seenSessions = [];
   const noop = () => {};
   const unsub = practicum.subscribePracticumRealtime(asprakA, {
@@ -676,7 +673,10 @@ test('T-14, T-16, T-07: asprak is strictly scoped to active labAssignments and b
     onMembers: noop,
     onSchedules: noop,
     onSessions: (s) => seenSessions.push(s),
-    onAssignedLabs: (labs) => seenLabs.push(labs),
+    onAssignedLabs: (labs, schedulingLabs) => {
+      seenLabs.push(labs);
+      seenSchedulingLabs.push(schedulingLabs);
+    },
     onError: noop,
   });
 
@@ -712,6 +712,11 @@ test('T-14, T-16, T-07: asprak is strictly scoped to active labAssignments and b
     false,
   );
   assert.ok(activeListenerKeys().includes('sessions:classId=lab-ppk-b'));
+  assert.deepEqual(seenSchedulingLabs.at(-1), ['lab-ppk-b']);
+  docs.set(`labAssignments/lab-ppk-b_${asprakA.id}`, { classId: 'lab-ppk-b', uid: asprakA.id, active: true });
+  emitKey(`labAssignments:uid=${asprakA.id}`, [`labAssignments/lab-ppk-b_${asprakA.id}`]);
+  assert.deepEqual(seenLabs.at(-1), ['lab-ppk-b']);
+  assert.deepEqual(seenSchedulingLabs.at(-1), []);
   unsub();
 
   // 4. Selectors, leave queue, and reducer enforce Asprak isolation (T-14)

@@ -2,6 +2,15 @@ import type { ErrorRequestHandler } from 'express';
 
 const errors = {
   INVALID_INPUT: { status: 400, message: 'Invalid request.' },
+  SCHEDULE_CONFLICT: { status: 409, message: 'Jadwal bentrok. Laboratorium sudah digunakan pada sebagian atau seluruh slot tersebut.' },
+  SCHEDULE_CLASS_CONFLICT: { status: 409, message: 'Jadwal bentrok. Kelas sudah memiliki jadwal pada sebagian atau seluruh slot tersebut.' },
+  SCHEDULE_LAB_FORBIDDEN: { status: 403, message: 'Laboratorium tidak termasuk penugasan Asprak yang terverifikasi.' },
+  SCHEDULE_LEGACY_UNRESOLVED: { status: 409, message: 'Slot belum dapat diverifikasi. Hubungi Aslab untuk memeriksa jadwal lama yang mungkin bertabrakan.' },
+  SCHEDULE_LAB_REQUIRED: { status: 409, message: 'Pilih laboratorium yang terdaftar dan sesuai dengan kelas serta mata kuliah.' },
+  SCHEDULE_LAB_IN_USE: { status: 409, message: 'Laboratorium jadwal tidak dapat dipindah karena sudah dirujuk oleh sesi di laboratorium lain.' },
+  SCHEDULE_DATED_EDIT: { status: 409, message: 'Slot jadwal lama tidak dapat diubah lewat formulir jadwal mingguan. Hubungi Aslab.' },
+  SCHEDULE_NOT_FOUND: { status: 404, message: 'Jadwal tidak tersedia untuk akun ini.' },
+  SCHEDULE_WRITES_DISABLED: { status: 503, message: 'Penyimpanan jadwal belum dibuka. Hubungi pengelola praktikum.' },
   PAYMENT_CONFLICT: { status: 409, message: 'This fine cannot start a new payment.' },
   PAYMENT_INITIALIZING: { status: 409, message: 'The active order is being reconciled.' },
   PAYMENT_UNAVAILABLE: { status: 503, message: 'Payment provider is temporarily unavailable.' },
