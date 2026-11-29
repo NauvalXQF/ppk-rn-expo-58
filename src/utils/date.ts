@@ -34,6 +34,27 @@ export function getTodayWibDateString(now: Date = new Date()): string {
   return shifted.toISOString().slice(0, 10);
 }
 
+export function validateSessionDate(value: string, now = new Date()): void {
+  const day = value.trim();
+  if (parseWibDateTimeMs(day, '00:00') === null) {
+    throw new Error('Masukkan tanggal kalender yang valid dalam format YYYY-MM-DD.');
+  }
+  if (day < getTodayWibDateString(now)) {
+    throw new Error('Tanggal sesi tidak boleh sebelum hari ini (WIB).');
+  }
+}
+
+export function validateSessionStart(tanggal: string, jam: string, now = new Date()): void {
+  validateSessionDate(tanggal, now);
+  const start = parseWibDateTimeMs(tanggal, jam);
+  if (start === null) throw new Error('Masukkan jam mulai yang valid dalam format HH:mm.');
+  if (start < now.getTime()) throw new Error('Jam mulai sesi sudah berlalu (WIB). Pilih waktu mendatang.');
+}
+
+export function canSelectCalendarDate(day: string, minimumDate?: string, now = new Date()): boolean {
+  return !minimumDate || (day >= minimumDate && day >= getTodayWibDateString(now));
+}
+
 export function formatTanggal(tanggal: string): string {
   const trimmed = tanggal?.trim();
   if (!trimmed) return '-';

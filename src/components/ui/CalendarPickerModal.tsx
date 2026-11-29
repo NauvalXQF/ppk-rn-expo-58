@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -10,6 +10,7 @@ import {
 import { AppButton } from '@/components/ui/AppButton';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { Colors, FontFamily, FontSize, Radius, Shadow, Spacing } from '@/constants/theme';
+import { canSelectCalendarDate, getTodayWibDateString, parseWibDateTimeMs } from '@/utils/date';
 
 const MONTH_NAMES = [
   'Januari',
@@ -49,14 +50,10 @@ function parseYmd(value: string): { year: number; month: number; day: number } |
   return { year, month, day };
 }
 
-function getTodayYmd(): string {
-  const now = new Date();
-  return formatYmd(now.getFullYear(), now.getMonth(), now.getDate());
-}
-
 export interface CalendarPickerModalProps {
   visible: boolean;
   value: string;
+  minimumDate?: string;
   onSelect: (dateStr: string) => void;
   onClose: () => void;
 }
@@ -64,11 +61,27 @@ export interface CalendarPickerModalProps {
 export function CalendarPickerModal({
   visible,
   value,
+  minimumDate,
   onSelect,
   onClose,
 }: CalendarPickerModalProps) {
-  const todayStr = useMemo(() => getTodayYmd(), []);
-  const initialParsed = parseYmd(value) ?? parseYmd(todayStr)!;
+  const [todayStr, setTodayStr] = useState(getTodayWibDateString);
+  const initialDate = canSelectCalendarDate(value, minimumDate) ? value : todayStr;
+  const initialParsed = parseYmd(initialDate) ?? parseYmd(todayStr)!;
+
+  useEffect(() => {
+    if (!visible) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function refreshToday() {
+      const now = new Date();
+      const today = getTodayWibDateString(now);
+      setTodayStr(today);
+      const midnight = parseWibDateTimeMs(today, '00:00')!;
+      timer = setTimeout(refreshToday, midnight + 86_400_000 - now.getTime());
+    }
+    refreshToday();
+    return () => clearTimeout(timer);
+  }, [visible]);
 
   const [viewYear, setViewYear] = useState(initialParsed.year);
   const [viewMonth, setViewMonth] = useState(initialParsed.month);
@@ -108,7 +121,9 @@ export function CalendarPickerModal({
   };
 
   const handlePickToday = () => {
-    onSelect(todayStr);
+    const today = getTodayWibDateString();
+    if (!canSelectCalendarDate(today, minimumDate)) return;
+    onSelect(today);
     onClose();
   };
 
@@ -164,21 +179,26 @@ export function CalendarPickerModal({
               const ymd = formatYmd(viewYear, viewMonth, day);
               const isSelected = ymd === value.trim();
               const isToday = ymd === todayStr;
+              const disabled = !canSelectCalendarDate(ymd, minimumDate);
 
               return (
                 <View key={ymd} style={styles.dayCell}>
                   <TouchableOpacity
                     activeOpacity={0.75}
+                    disabled={disabled}
                     onPress={() => {
+                      if (!canSelectCalendarDate(ymd, minimumDate)) return;
                       onSelect(ymd);
                       onClose();
                     }}
                     accessibilityRole="button"
+                    accessibilityState={{ disabled }}
                     accessibilityLabel={`Pilih tanggal ${ymd}`}
                     style={[
                       styles.dayPill,
                       isToday && !isSelected && styles.dayToday,
                       isSelected && styles.daySelected,
+                      disabled && styles.dayDisabled,
                     ]}
                   >
                     <Text
@@ -201,6 +221,7 @@ export function CalendarPickerModal({
               label="Hari Ini"
               variant="secondary"
               size="sm"
+              disabled={!canSelectCalendarDate(todayStr, minimumDate)}
               onPress={handlePickToday}
               style={{ flex: 1 }}
             />
@@ -287,6 +308,9 @@ const styles = StyleSheet.create({
   },
   daySelected: {
     backgroundColor: Colors.primary,
+  },
+  dayDisabled: {
+    opacity: 0.35,
   },
   dayText: {
     fontSize: FontSize.sm,

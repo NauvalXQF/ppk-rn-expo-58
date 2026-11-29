@@ -70,6 +70,7 @@ export function PracticumCrudSection() {
     loading,
     error,
     isRemote,
+    schedulingLabIds,
     simpanKelas,
     hapusKelas,
     simpanPeserta,
@@ -78,7 +79,6 @@ export function PracticumCrudSection() {
     hapusJadwal,
     simpanSesi,
     hapusSesi,
-    seedDataAwal,
   } = useApp();
 
   const [expanded, setExpanded] = useState(false);
@@ -217,6 +217,9 @@ export function PracticumCrudSection() {
     if (!isRemote) return laboratories;
     const courseId = state.kelas.find((kelas) => kelas.id === classId)?.praktikumId;
     const scoped = laboratories.filter((lab) => lab.courseId && lab.courseId === courseId);
+    if (state.currentUser?.peran === 'asprak') {
+      return scoped.filter((lab) => lab.id === classId && schedulingLabIds.includes(lab.id));
+    }
     const paired = scoped.find((lab) => lab.id === classId);
     return paired ? [paired] : scoped;
   };
@@ -499,7 +502,16 @@ export function PracticumCrudSection() {
     manualMode: boolean,
     onChangeRuangFallback: (text: string) => void,
   ) => {
-    if (laboratories.length === 0 || manualMode) {
+    const requiresLinkedLab = isRemote && (target === 'jadwal' || state.currentUser?.peran === 'asprak');
+    const availableLabs = target === 'jadwal' ? scheduleLabs : sessionLabs;
+    if (requiresLinkedLab && availableLabs.length === 0) {
+      return (
+        <Text style={styles.labHint}>
+          {!labsLoaded ? 'Memuat daftar laboratorium...' : 'Kelas ini belum memiliki pilihan lab terdaftar untuk jadwal.'}
+        </Text>
+      );
+    }
+    if (!requiresLinkedLab && (laboratories.length === 0 || manualMode)) {
       return (
         <View style={styles.labSelectorWrap}>
           <FormField
@@ -929,24 +941,6 @@ export function PracticumCrudSection() {
                       );
                     })}
 
-                    {isRemote ? (
-                      <View style={styles.seedSection}>
-                        <AppButton
-                          label="Muat Ulang Data Awal Praktikum"
-                          variant="secondary"
-                          loading={loading}
-                          onPress={() => {
-                            seedDataAwal()
-                              .then(() =>
-                                showSuccess(
-                                  'Data awal praktikum berhasil dimuat ulang.',
-                                ),
-                              )
-                              .catch(() => {});
-                          }}
-                        />
-                      </View>
-                    ) : null}
                   </View>
                 ) : null}
 
@@ -1058,6 +1052,7 @@ export function PracticumCrudSection() {
                       <CalendarPickerModal
                         visible={datePickerVisible}
                         value={tanggalSesi}
+                        minimumDate={getTodayWibDateString()}
                         onSelect={(date) => {
                           setTanggalSesi(date);
                           setDatePickerVisible(false);
@@ -1447,7 +1442,7 @@ export function PracticumCrudSection() {
             setRuangJadwal(lab.nama);
           }
         }}
-        onSelectManual={() => {
+        onSelectManual={isRemote && (labPickerTarget === 'jadwal' || state.currentUser?.peran === 'asprak') ? undefined : () => {
           if (labPickerTarget === 'sesi') {
             setManualLabSesi(true);
             setLabIdSesi(undefined);
@@ -1860,8 +1855,5 @@ const styles = StyleSheet.create({
     fontSize: FontSize.xs,
     fontFamily: FontFamily.medium,
     color: Colors.textOnDark,
-  },
-  seedSection: {
-    marginTop: Spacing.xs,
   },
 });

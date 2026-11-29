@@ -158,7 +158,7 @@ export default function IndexRoute() {
                   resizeMode="contain"
                   accessibilityLabel="Logo Presensi Praktikum"
                 />
-                <Text style={styles.title}>Presensi Praktikum</Text>
+                <Text style={styles.title}>Prakly</Text>
                 <Text style={styles.subtitle}>
                   Masuk untuk mengelola jadwal, presensi GPS, dan rekap
                   kehadiran praktikum.

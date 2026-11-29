@@ -286,7 +286,7 @@ export async function commitBulkPraktikan(
   actor: ProfilPengguna,
   labId: string,
   acceptedRows: BulkRowItem<PraktikanRowData>[],
-  options?: { courseId?: string; provisionUsers?: ProvisionUsersFn },
+  options: { courseId: string; provisionUsers?: ProvisionUsersFn },
 ): Promise<{ successCount: number; errors: string[]; committedRowIds: string[] }> {
   if (actor.role !== 'aslab') {
     throw new Error('Hanya Aslab yang berwenang mengeksekusi bulk praktikan.');
@@ -299,8 +299,8 @@ export async function commitBulkPraktikan(
     return { successCount: 0, errors: [], committedRowIds: [] };
   }
 
-  const provisionFn = options?.provisionUsers ?? provisionBulkUsersViaBackend;
-  const courseId = options?.courseId ?? actor.managedCourseIds?.[0] ?? 'praktikum-ppk';
+  const provisionFn = options.provisionUsers ?? provisionBulkUsersViaBackend;
+  const courseId = options.courseId;
   const results = await provisionFn({
     courseId,
     labId,
@@ -458,7 +458,7 @@ export async function transferPraktikan(
   fromLabId: string,
   toLabId: string,
   member: { uid: string; nim: string; nama: string; email?: string },
-  options?: { courseId?: string; provisionUsers?: ProvisionUsersFn },
+  options?: { courseId: string; provisionUsers?: ProvisionUsersFn },
 ): Promise<void> {
   if (actor.role !== 'aslab') {
     throw new Error('Hanya Aslab yang berwenang memindahkan praktikan.');
@@ -470,7 +470,7 @@ export async function transferPraktikan(
   let uid = member.uid.trim();
   if (member.email && options?.provisionUsers) {
     const res = await options.provisionUsers({
-      courseId: options.courseId ?? actor.managedCourseIds?.[0] ?? 'praktikum-ppk',
+      courseId: options.courseId,
       labId: toLabId,
       users: [
         {

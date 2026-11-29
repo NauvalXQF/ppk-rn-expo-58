@@ -4,6 +4,26 @@ export const DEFAULT_LAB_RADIUS = 30;
 export const DEFAULT_GRACE_PERIOD_MINUTES = 15;
 export const DEFAULT_LATE_FINE_AMOUNT = 10000;
 
+export interface LaboratoryCourse {
+  id: string;
+  kode: string;
+  nama: string;
+  aktif: boolean;
+}
+
+export function isCourseId(value: string): boolean {
+  return value.trim() === value && value.length > 0 && value.length <= 512
+    && !value.includes('/') && value !== '.' && value !== '..' && !/^__.*__$/.test(value);
+}
+
+export function readLaboratoryCourse(id: string, data: unknown): LaboratoryCourse | undefined {
+  if (!isCourseId(id) || !data || typeof data !== 'object') return;
+  const { kode, nama, aktif } = data as Partial<LaboratoryCourse>;
+  if (typeof kode !== 'string' || !kode.trim() || typeof nama !== 'string' || !nama.trim()
+    || typeof aktif !== 'boolean') return;
+  return { id, kode: kode.trim(), nama: nama.trim(), aktif };
+}
+
 function inRange(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 }
@@ -69,8 +89,8 @@ export function readLaboratory(id: string, data: unknown): Laboratory | null {
   return validateLaboratory(laboratory) ? null : laboratory;
 }
 
-export function activeLaboratories(laboratories: readonly Laboratory[]): Laboratory[] {
-  return laboratories.filter((laboratory) => laboratory.aktif);
+export function activeLaboratories(laboratories: readonly Laboratory[], courseId?: string): Laboratory[] {
+  return laboratories.filter((laboratory) => laboratory.aktif && (courseId === undefined || laboratory.courseId === courseId));
 }
 
 export function selectLaboratories(

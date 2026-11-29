@@ -3,8 +3,6 @@ import {
   doc,
   getDoc,
   getDocs,
-  getDocsFromServer,
-  limit,
   onSnapshot,
   query,
   runTransaction,
@@ -21,7 +19,8 @@ import {
   getFirebaseDb,
   hasConfiguredFirebaseApp,
 } from '@/config/firebaseApp';
-import { initialState } from '@/data/dummy';
+import { postSchedule } from '@/services/scheduleApi';
+import { validateSessionStart } from '@/utils/date';
 import {
   DEFAULT_GRACE_PERIOD_MINUTES,
   DEFAULT_LATE_FINE_AMOUNT,
@@ -140,6 +139,20 @@ function assertAsprakLabScopeMemory(actor: Pengguna, kelasId: string) {
   }
 }
 
+function assertSessionLabAssignment(
+  actor: Pengguna, classId: string, labId: unknown, courseId: unknown,
+  assignment: Record<string, unknown> | undefined, lab: Record<string, unknown> | undefined,
+) {
+  if (actor.peran !== 'asprak') return;
+  if (!assignment || assignment.active !== true || assignment.labId !== classId || labId !== classId
+    || (assignment.uid !== undefined && assignment.uid !== actor.id)
+    || (assignment.classId !== undefined && assignment.classId !== classId)
+    || (assignment.courseId !== undefined && assignment.courseId !== courseId)
+    || typeof courseId !== 'string' || lab?.courseId !== courseId) {
+    throw new Error('Akses ditolak: laboratorium di luar penugasan yang terverifikasi.');
+  }
+}
+
 async function assertAsprakAssignedToLab(
   db: Firestore | null,
   actor: Pengguna,
@@ -171,12 +184,6 @@ async function assertAsprakAssignedToLab(
 function validateTimeFormat(jam: string, label: string) {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(jam.trim())) {
     throw new Error(`${label} harus berformat HH:mm (contoh 10:00).`);
-  }
-}
-
-function validateDateFormat(tanggal: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal.trim())) {
-    throw new Error('Tanggal harus berformat YYYY-MM-DD (contoh 2026-11-11).');
   }
 }
 
@@ -429,9 +436,14 @@ export async function saveScheduleToFirestore(
   }
 
   const db = getDb();
-  await assertAsprakAssignedToLab(db, actor, kelasId);
+  if (db) {
+    return postSchedule(actor.id, {
+      action: 'save', id: input.id?.trim() || undefined,
+      classId: kelasId, hari, jamMulai, jamSelesai, labId, topik,
+    });
+  }
+  assertAsprakLabScopeMemory(actor, kelasId);
 
-  const isUpdate = Boolean(input.id?.trim());
   const id = input.id?.trim() || `jadwal-${Date.now().toString(36)}`;
   const praktikumId = input.praktikumId?.trim() || 'praktikum-ppk';
   const jadwal: Jadwal = {
@@ -447,28 +459,6 @@ export async function saveScheduleToFirestore(
     topik,
   };
 
-  if (db) {
-    await setDoc(
-      doc(db, 'schedules', id),
-      {
-        classId: kelasId,
-        praktikumId,
-        hari,
-        jamMulai,
-        jamSelesai,
-        startAt: jamMulai,
-        endAt: jamSelesai,
-        ruang,
-        ...(labId ? { labId } : {}),
-        topik,
-        archived: false,
-        createdBy: actor.id,
-        ...(isUpdate ? {} : { createdAt: serverTimestamp() }),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-  }
   return jadwal;
 }
 
@@ -480,18 +470,7 @@ export async function deleteScheduleFromFirestore(
   if (!jadwalId.trim()) throw new Error('ID jadwal tidak valid.');
   const db = getDb();
   if (db) {
-    if (actor.peran === 'asprak') {
-      const snap = await getDoc(doc(db, 'schedules', jadwalId));
-      const classId = snap.exists() ? String(snap.data().classId ?? '') : '';
-      if (!classId) {
-        throw new Error('Jadwal tidak ditemukan di database.');
-      }
-      await assertAsprakAssignedToLab(db, actor, classId);
-    }
-    await updateDoc(doc(db, 'schedules', jadwalId), {
-      archived: true,
-      updatedAt: serverTimestamp(),
-    });
+    await postSchedule(actor.id, { action: 'archive', id: jadwalId.trim() });
   }
 }
 
@@ -556,6 +535,7 @@ export async function saveSessionToFirestore(
     status?: StatusSesi;
     praktikumId?: string;
   },
+  localPrevious?: Pick<Sesi, 'tanggal' | 'jamMulai' | 'jamSelesai'>,
 ): Promise<Sesi> {
   assertCanManageSessions(actor);
   const kelasId = input.kelasId.trim();
@@ -568,7 +548,6 @@ export async function saveSessionToFirestore(
   if (!kelasId) throw new Error('Kelas sesi wajib dipilih.');
   if (!topik) throw new Error('Topik sesi wajib diisi.');
   if (!ruang) throw new Error('Ruang sesi wajib diisi.');
-  validateDateFormat(tanggal);
   validateTimeFormat(jamMulai, 'Jam mulai');
   validateTimeFormat(jamSelesai, 'Jam selesai');
   if (jamMulai >= jamSelesai) {
@@ -600,6 +579,9 @@ export async function saveSessionToFirestore(
     startAt: `${tanggal}T${jamMulai}:00`,
     endAt: `${tanggal}T${jamSelesai}:00`,
   };
+  const slotChanged = (previous: Pick<Sesi, 'tanggal' | 'jamMulai' | 'jamSelesai'>) =>
+    previous.tanggal !== tanggal || previous.jamMulai !== jamMulai || previous.jamSelesai !== jamSelesai;
+  if (!existingId || (!db && (!localPrevious || slotChanged(localPrevious)))) validateSessionStart(tanggal, jamMulai);
 
   if (!db) {
     return {
@@ -648,10 +630,20 @@ export async function saveSessionToFirestore(
       if (sesi.kelasId !== kelasId || (scheduleId && sesi.scheduleId !== scheduleId)) {
         throw new Error('Kelas dan jadwal pada sesi yang sudah dibuat tidak dapat diubah.');
       }
-      const waktuBerubah =
-        sesi.tanggal !== tanggal || sesi.jamMulai !== jamMulai || sesi.jamSelesai !== jamSelesai;
+      const waktuBerubah = slotChanged(sesi);
       if (waktuBerubah && (data.status !== 'closed' || data.openedAt !== null || data.closedAt !== null)) {
         throw new Error('Tanggal dan jam hanya dapat diubah sebelum sesi pertama kali dibuka.');
+      }
+      if (waktuBerubah) validateSessionStart(tanggal, jamMulai);
+      if (actor.peran === 'asprak' && (waktuBerubah
+        || (labMeta.labId !== undefined && labMeta.labId !== data.labId)
+        || (policyMeta.courseId !== undefined && policyMeta.courseId !== data.courseId))) {
+        const [kelas, lab] = await Promise.all([
+          tx.get(doc(db, 'classes', kelasId)), tx.get(doc(db, 'laboratories', kelasId)),
+        ]);
+        const classroom = kelas.data();
+        assertSessionLabAssignment(actor, kelasId, labMeta.labId ?? data.labId ?? classroom?.labId,
+          classroom?.praktikumId, assignmentSnap?.data(), lab.data());
       }
       tx.update(ref, {
         topik,
@@ -731,6 +723,8 @@ export async function saveSessionToFirestore(
       throw new Error('Jadwal harus aktif dan berasal dari kelas sesi.');
     }
     const scheduleLabId = jadwal.data().labId;
+    assertSessionLabAssignment(actor, kelasId, labMeta.labId ?? kelas.data().labId,
+      kelas.data().praktikumId, assignmentSnap?.data(), labSnap.data());
     if (scheduleLabId && scheduleLabId !== (labMeta.labId ?? kelas.data().labId)) {
       throw new Error('Laboratorium sesi harus sesuai dengan jadwal yang dipilih.');
     }
@@ -827,107 +821,6 @@ export async function updateSessionStatusInFirestore(
       }
       tx.update(ref, { status: 'closed', closedAt: serverTimestamp(), updatedAt: serverTimestamp() });
     }
-  });
-}
-
-// ==========================================
-// 5. INISIALISASI DATA DEMO FIRESTORE
-// ==========================================
-
-export async function seedInitialDataToFirestore(
-  actor: Pengguna | null,
-  { onlyWhenSessionsEmpty = false } = {},
-): Promise<void> {
-  assertCanManageClassesAndMembers(actor);
-  const db = getDb();
-  if (!db) throw new Error('Firebase belum dikonfigurasi untuk inisialisasi data.');
-
-  if (onlyWhenSessionsEmpty) {
-    if (actor.peran !== 'aslab') return;
-    const course = await getDoc(doc(db, 'courses', 'praktikum-ppk'));
-    if (!course.exists() || course.data().aktif !== true) return;
-    const existing = await getDocsFromServer(query(collection(db, 'sessions'), limit(1)));
-    if (!existing.empty) return;
-  }
-
-  await runTransaction(db, async (tx) => {
-    const marker = doc(db, 'practicumInitialization', 'demo');
-    if ((await tx.get(marker)).exists()) return;
-
-    const read = async <T extends { id: string }>(name: string, fixtures: T[]) =>
-      Promise.all(fixtures.map(async (fixture) => {
-        const ref = doc(db, name, fixture.id);
-        return { fixture, ref, snapshot: await tx.get(ref) };
-      }));
-    const [classes, schedules, sessions] = await Promise.all([
-      read('classes', initialState.kelas),
-      read('schedules', DEFAULT_SCHEDULES),
-      read('sessions', initialState.sesi),
-    ]);
-    const audit = { createdAt: serverTimestamp(), updatedAt: serverTimestamp() };
-    const activeClasses = new Set<string>();
-    for (const { fixture: k, ref, snapshot } of classes) {
-      if (snapshot.data()?.archived === true) continue;
-      activeClasses.add(k.id);
-      if (snapshot.exists()) continue;
-      tx.set(ref, {
-        nama: k.nama,
-        praktikumId: k.praktikumId,
-        praktikumNama: 'Praktikum Pemrograman Komputer',
-        praktikumKode: 'PPK',
-        archived: false,
-        createdBy: actor.id,
-        ...audit,
-      });
-    }
-
-    const activeScheduleByClass = new Map<string, string>();
-    for (const { fixture: j, ref, snapshot } of schedules) {
-      if (!activeClasses.has(j.kelasId)) continue;
-      const data = snapshot.data();
-      if (data && (data.archived === true || data.classId !== j.kelasId)) continue;
-      activeScheduleByClass.set(j.kelasId, j.id);
-      if (snapshot.exists()) continue;
-      tx.set(ref, {
-        classId: j.kelasId,
-        praktikumId: j.praktikumId,
-        hari: j.hari,
-        jamMulai: j.jamMulai,
-        jamSelesai: j.jamSelesai,
-        startAt: j.jamMulai,
-        endAt: j.jamSelesai,
-        ruang: j.ruang,
-        topik: j.topik,
-        archived: false,
-        createdBy: actor.id,
-        ...audit,
-      });
-    }
-
-    for (const { fixture: s, ref, snapshot } of sessions) {
-      const scheduleId = activeScheduleByClass.get(s.kelasId);
-      if (snapshot.exists() || !scheduleId) continue;
-      tx.set(ref, {
-        classId: s.kelasId,
-        scheduleId,
-        praktikumId: s.praktikumId,
-        asistenUid: actor.id,
-        asistenNama: actor.nama,
-        topik: s.topik,
-        ruang: s.ruang,
-        tanggal: s.tanggal,
-        jamMulai: s.jamMulai,
-        jamSelesai: s.jamSelesai,
-        startAt: `${s.tanggal}T${s.jamMulai}:00`,
-        endAt: `${s.tanggal}T${s.jamSelesai}:00`,
-        status: 'closed',
-        openedAt: null,
-        closedAt: null,
-        archived: false,
-        ...audit,
-      });
-    }
-    tx.set(marker, { initializedBy: actor.id, initializedAt: serverTimestamp() });
   });
 }
 
@@ -1091,6 +984,7 @@ function selectCanonicalActiveMembers(members: Praktikan[]): Praktikan[] {
 function mapActiveAssignedLabIds(
   docs: QueryDocumentSnapshot[],
   uid: string,
+  requirePhysicalLab = false,
 ): string[] {
   const labIds = new Set<string>();
   for (const d of docs) {
@@ -1098,7 +992,7 @@ function mapActiveAssignedLabIds(
     const rawLabId =
       typeof data.labId === 'string' && data.labId.trim()
         ? data.labId.trim()
-        : typeof data.classId === 'string' && data.classId.trim()
+        : !requirePhysicalLab && typeof data.classId === 'string' && data.classId.trim()
           ? data.classId.trim()
           : '';
     if (
@@ -1118,7 +1012,7 @@ export interface PracticumSnapshotCallbacks {
   onMembers: (praktikan: Praktikan[]) => void;
   onSchedules: (jadwal: Jadwal[]) => void;
   onSessions: (sesi: Sesi[]) => void;
-  onAssignedLabs?: (labIds: string[]) => void;
+  onAssignedLabs?: (labIds: string[], schedulingLabIds: string[]) => void;
   onError: (message: string) => void;
 }
 
@@ -1404,7 +1298,7 @@ export function subscribePracticumRealtime(
       assignmentsQuery,
       (snap) => {
         const nextLabIds = mapActiveAssignedLabIds(snap.docs, currentUser.id);
-        callbacks.onAssignedLabs?.(nextLabIds);
+        callbacks.onAssignedLabs?.(nextLabIds, mapActiveAssignedLabIds(snap.docs, currentUser.id, true));
         const nextSet = new Set(nextLabIds);
 
         let removed = false;

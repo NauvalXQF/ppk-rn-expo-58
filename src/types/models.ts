@@ -139,7 +139,7 @@ export interface Sesi {
   lateFineAmount?: number;
   topik: string;
   ruang: string;
-  /** Format YYYY-MM-DD, memakai tanggal lokal perangkat. */
+  /** Tanggal kalender WIB dalam format YYYY-MM-DD. */
   tanggal: string;
   /** Format HH:mm, 24 jam. */
   jamMulai: string;

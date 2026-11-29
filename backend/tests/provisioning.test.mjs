@@ -47,11 +47,22 @@ test('uses Auth UID, reports conflicting rows and resumes a partial creation', a
   assert.equal(account.disabled, false);
   const existing = await provisionUsers(actor, { ...request, users: [row] }, adapter);
   assert.equal(existing[0].outcome, 'existing');
+  const otherCourseRequest = { ...request, courseId: 'another-course', users: [row] };
+  await assert.doesNotReject(async () => {
+    const result = await provisionUsers({ ...actor, managedCourseIds: [] }, otherCourseRequest, {
+      ...adapter,
+      async validateScope(courseId, labId) {
+        assert.equal(courseId, 'another-course');
+        assert.equal(labId, request.labId);
+      },
+    });
+    assert.deepEqual(result, [{ rowId: 'a', outcome: 'existing', uid: 'firebase-generated-uid' }]);
+  });
   assert.equal((await provisionUsers(actor, { ...request, users: [{ ...row, nim: '5678' }] }, adapter, true))[0].outcome, 'conflict');
   account.disabled = true;
-  assert.equal((await provisionUsers(actor, { ...request, users: [row] }, adapter, true))[0].outcome, 'conflict');
+  assert.deepEqual(await provisionUsers(actor, { ...request, users: [row] }, adapter, true),
+    [{ rowId: 'a', outcome: 'conflict', code: 'ACCOUNT_DISABLED' }]);
   assert.equal(account.disabled, true);
-  assert.equal((await provisionUsers({ ...actor, managedCourseIds: [] }, request, adapter))[0].outcome, 'existing');
   await assert.rejects(provisionUsers(actor, request, { ...adapter, async validateScope() { return 'FORBIDDEN'; } }), { code: 'FORBIDDEN' });
   await assert.rejects(provisionUsers({ ...actor, role: 'asprak' }, request, adapter, true), { code: 'FORBIDDEN' });
 });

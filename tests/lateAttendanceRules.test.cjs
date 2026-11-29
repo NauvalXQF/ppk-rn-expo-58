@@ -210,7 +210,7 @@ test('scoped Firestore writes against the local emulator', {
   function client(token) {
     const app = initializeApp({ projectId: 'demo-ppk-rules' }, randomUUID());
     const db = getFirestore(app);
-    connectFirestoreEmulator(db, '127.0.0.1', port, { mockUserToken: token });
+    connectFirestoreEmulator(db, '127.0.0.1', port, token ? { mockUserToken: token } : undefined);
     t.after(async () => { await terminate(db); await deleteApp(app); });
     return db;
   }
@@ -223,6 +223,7 @@ test('scoped Firestore writes against the local emulator', {
   const asprak = client({ sub: asprakUid });
   const student = client({ sub: studentUid });
   const other = client({ sub: otherUid });
+  const anonymous = client();
   const courseId = namespace + '-course-a';
   const foreignCourse = namespace + '-course-b';
   const classId = namespace + '-lab-a';
@@ -233,10 +234,15 @@ test('scoped Firestore writes against the local emulator', {
   const waktu = { jamMulai: '08:00', jamSelesai: '10:00' };
   const schedule = { classId, praktikumId: courseId, hari: 'Senin', ruang: 'Lab', topik: 'Topik', ...waktu };
   const timestamps = () => ({ createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  const day = (offset) => new Date(Date.now() + (offset * 24 + 7) * 3_600_000).toISOString().slice(0, 10);
+  const onDate = (tanggal) => ({ tanggal, startAt: tanggal + 'T08:00:00', endAt: tanggal + 'T10:00:00' });
+  const atClock = (tanggal, jamMulai, jamSelesai) => ({
+    tanggal, jamMulai, jamSelesai, startAt: tanggal + 'T' + jamMulai + ':00', endAt: tanggal + 'T' + jamSelesai + ':00',
+  });
   const session = {
     classId, labId: classId, courseId, praktikumId: courseId, scheduleId, status: 'closed',
     openedAt: null, closedAt: null, archived: false, topik: 'Topik', ruang: 'Lab', ...waktu,
-    tanggal: '2026-11-28', startAt: '2026-11-28T08:00:00', endAt: '2026-11-28T10:00:00',
+    ...onDate(day(1)),
   };
   const sessionPath = (key) => 'sessions/' + namespace + '-' + key;
   const assignmentId = classId + '_' + asprakUid;
@@ -259,14 +265,18 @@ test('scoped Firestore writes against the local emulator', {
   }
   await batch.commit();
 
-  await t.test('bulk lab and class creation is atomic with immutable course scope', async () => {
+  await t.test('Aslab manages both courses while lab and class references stay immutable', async () => {
     const bulk = writeBatch(aslab);
     bulk.set(doc(aslab, 'laboratories', classId), { ...lab, ...timestamps() });
     bulk.set(doc(aslab, 'classes', classId), { ...kelas, id: classId, ...timestamps() });
     await bulk.commit();
     await updateDoc(doc(aslab, 'laboratories', classId), { nama: 'Lab baru' });
     await updateDoc(doc(aslab, 'classes', classId), { archived: false });
-    await denied(updateDoc(doc(aslab, 'laboratories', foreignClass), { nama: 'Tidak boleh' }));
+    await updateDoc(doc(aslab, 'laboratories', foreignClass), { nama: 'Lab lintas mata kuliah' });
+    await updateDoc(doc(aslab, 'classes', foreignClass), { nama: 'Kelas lintas mata kuliah' });
+    await denied(updateDoc(doc(asprak, 'laboratories', classId), { nama: 'Tidak boleh' }));
+    await denied(updateDoc(doc(student, 'laboratories', classId), { nama: 'Tidak boleh' }));
+    await denied(updateDoc(doc(anonymous, 'laboratories', classId), { nama: 'Tidak boleh' }));
     await denied(updateDoc(doc(aslab, 'laboratories', foreignClass), { courseId }));
     await denied(updateDoc(doc(aslab, 'laboratories', classId), { courseId: foreignCourse }));
     await denied(updateDoc(doc(aslab, 'classes', foreignClass), { praktikumId: courseId }));
@@ -281,9 +291,41 @@ test('scoped Firestore writes against the local emulator', {
     await setDoc(doc(admin, 'laboratories', foreignLabWithoutClass), { ...lab, courseId: foreignCourse });
     await denied(setDoc(doc(aslab, 'classes', foreignLabWithoutClass), { nama: 'Kelas', praktikumId: courseId }));
     await denied(updateDoc(doc(aslab, 'laboratories', namespace + '-legacy'), { courseId }));
+    await denied(setDoc(doc(aslab, 'laboratories', namespace + '-missing-course'), { ...lab, courseId: 'missing' }));
     // Existing catalog reads are intentionally available to signed-in users.
     assert.equal((await getDocFromServer(doc(aslab, 'laboratories', foreignClass))).exists(), true);
     await denied(updateDoc(doc(student, 'classes', classId), { nama: 'Tidak boleh' }));
+  });
+
+  await t.test('new laboratory and class commit together only with a configured active course', async () => {
+    const course = namespace + '-provisioned-course';
+    const labId = namespace + '-provisioned-lab';
+    const courseRef = doc(admin, 'courses', course);
+    const newLab = { ...lab, id: labId, courseId: course };
+    const newClass = { ...kelas, id: labId, labId, praktikumId: course };
+    const createPair = (db) => {
+      const writes = writeBatch(db);
+      writes.set(doc(db, 'laboratories', labId), { ...newLab, ...timestamps() });
+      writes.set(doc(db, 'classes', labId), { ...newClass, ...timestamps() });
+      return writes.commit();
+    };
+    const assertAbsent = async () => {
+      assert.equal((await getDocFromServer(doc(admin, 'laboratories', labId))).exists(), false);
+      assert.equal((await getDocFromServer(doc(admin, 'classes', labId))).exists(), false);
+    };
+    await denied(createPair(aslab));
+    await assertAbsent();
+    await setDoc(courseRef, { kode: 'TEST', nama: 'Mata Kuliah Uji', aktif: false });
+    await denied(createPair(aslab));
+    await assertAbsent();
+    await updateDoc(courseRef, { aktif: true });
+    await denied(createPair(asprak));
+    await denied(createPair(student));
+    await denied(createPair(anonymous));
+    await assertAbsent();
+    await createPair(aslab);
+    assert.equal((await getDocFromServer(doc(admin, 'laboratories', labId))).data().courseId, course);
+    assert.equal((await getDocFromServer(doc(admin, 'classes', labId))).data().praktikumId, course);
   });
 
   await t.test('assignments use matching lab, class, course and deterministic ID', async () => {
@@ -297,18 +339,18 @@ test('scoped Firestore writes against the local emulator', {
     await denied(updateDoc(doc(asprak, 'labAssignments', assignmentId), { active: false }));
   });
 
-  await t.test('schedules require known fields and ordered HH:mm times', async () => {
-    await setDoc(doc(asprak, 'schedules', scheduleId), {
+  await t.test('schedule mutations, including overlapping writes and coordination writes, require the backend', async () => {
+    await setDoc(doc(admin, 'schedules', scheduleId), {
       ...schedule, startAt: '08:00', endAt: '10:00', ...timestamps(),
     });
-    await updateDoc(doc(aslab, 'schedules', scheduleId), { topik: 'Topik baru', updatedAt: serverTimestamp() });
-    for (const patch of [
-      { jamMulai: '8:00' }, { jamMulai: '10:00' }, { jamMulai: '11:00' },
-      { startAt: '09:00' }, { extra: true }, { classId: foreignClass }, { labId: foreignClass },
-    ]) {
-      await denied(updateDoc(doc(aslab, 'schedules', scheduleId), patch));
+    for (const actor of [aslab, asprak, student, anonymous]) {
+      await denied(setDoc(doc(actor, 'schedules', scheduleId + '-overlap'), schedule));
+      await denied(updateDoc(doc(actor, 'schedules', scheduleId), { topik: 'Topik baru', updatedAt: serverTimestamp() }));
+      await denied(updateDoc(doc(actor, 'schedules', scheduleId), { archived: true }));
+      await denied(setDoc(doc(actor, 'scheduleCoordination/writes'), { updatedAt: serverTimestamp() }));
     }
-    await denied(setDoc(doc(student, 'schedules', scheduleId + '-student'), schedule));
+    assert.equal((await getDocFromServer(doc(asprak, 'schedules', scheduleId))).data().topik, schedule.topik);
+    await denied(setDoc(doc(aslab, 'practicumInitialization/demo'), { initializedBy: aslabUid, initializedAt: serverTimestamp() }));
   });
 
   await t.test('session creation requires an active class, matching references and server timestamps', async () => {
@@ -318,7 +360,7 @@ test('scoped Firestore writes against the local emulator', {
     for (const patch of [
       { classId: 'missing' }, { classId: foreignClass }, { scheduleId: 'missing' }, { labId: foreignClass },
       { courseId: foreignCourse }, { createdAt: forged }, { updatedAt: forged }, { jamSelesai: '07:30' },
-      { tanggal: '28-11-2026' }, { startAt: '2026-11-28T06:00:00' }, { endAt: null },
+      { tanggal: '28-11-2026' }, { startAt: day(1) + 'T06:00:00' }, { endAt: null },
     ]) {
       await denied(setDoc(doc(aslab, sessionPath('unavailable')), { ...session, ...timestamps(), ...patch }));
     }
@@ -328,13 +370,81 @@ test('scoped Firestore writes against the local emulator', {
     const secondLabId = namespace + '-second-lab';
     await setDoc(doc(aslab, 'classes', standaloneClassId), { nama: 'Kelas', praktikumId: courseId });
     await setDoc(doc(aslab, 'laboratories', secondLabId), lab);
-    await setDoc(doc(aslab, 'schedules', standaloneScheduleId), {
+    // A lab link may be established on create, but adding it to a legacy
+    // class would silently remap existing schedules outside the backend.
+    const legacyPair = namespace + '-legacy-pair';
+    await setDoc(doc(aslab, 'classes', legacyPair), { nama: 'Kelas legacy', praktikumId: courseId });
+    await setDoc(doc(aslab, 'laboratories', legacyPair), lab);
+    await denied(updateDoc(doc(aslab, 'classes', legacyPair), { labId: legacyPair }));
+    await updateDoc(doc(aslab, 'classes', legacyPair), { nama: 'Kelas legacy baru' });
+    await setDoc(doc(admin, 'schedules', standaloneScheduleId), {
       ...schedule, classId: standaloneClassId, labId: classId,
     });
     const standalone = { ...session, classId: standaloneClassId, scheduleId: standaloneScheduleId };
     await denied(setDoc(doc(aslab, sessionPath('different-lab')), { ...standalone, labId: secondLabId, ...timestamps() }));
     await setDoc(doc(aslab, sessionPath('matching-lab')), { ...standalone, ...timestamps() });
     await denied(updateDoc(doc(aslab, sessionPath('matching-lab')), { labId: secondLabId, updatedAt: serverTimestamp() }));
+  });
+
+  await t.test('server rejects past or impossible dates and preserves historical session operations', async () => {
+    const create = { ...session, ...timestamps() };
+    await denied(setDoc(doc(aslab, sessionPath('yesterday')), { ...create, ...onDate(day(-1)) }));
+    await denied(setDoc(doc(aslab, sessionPath('impossible')), { ...create, ...onDate('2099-02-31') }));
+    const wibNow = new Date(Date.now() + 7 * 3_600_000).toISOString();
+    const localDay = wibNow.slice(0, 10);
+    if (wibNow.slice(11, 19) > '00:00:00') {
+      await denied(setDoc(doc(aslab, sessionPath('past-today')), { ...create, ...atClock(localDay, '00:00', '23:59') }));
+    }
+    // There is no valid future same-day interval in the last two minutes.
+    if (wibNow.slice(11, 16) < '23:57') {
+      await setDoc(doc(aslab, sessionPath('today')), { ...create, ...atClock(localDay, '23:58', '23:59') });
+    }
+    await setDoc(doc(asprak, sessionPath('tomorrow')), { ...create, ...onDate(day(1)) });
+    await denied(updateDoc(doc(asprak, sessionPath('tomorrow')), { ...onDate(day(-1)), updatedAt: serverTimestamp() }));
+    if (wibNow.slice(11, 19) > '00:00:00') {
+      await denied(updateDoc(doc(asprak, sessionPath('tomorrow')), { ...atClock(localDay, '00:00', '23:59'), updatedAt: serverTimestamp() }));
+    }
+    await updateDoc(doc(asprak, sessionPath('tomorrow')), { ...onDate(day(2)), updatedAt: serverTimestamp() });
+    const oldPath = sessionPath('history');
+    await setDoc(doc(admin, oldPath), { ...session, ...onDate(day(-1)), status: 'open',
+      openedAt: new Date(Date.now() - 60_000) });
+    assert.equal((await getDocFromServer(doc(student, oldPath))).data().tanggal, day(-1));
+    await updateDoc(doc(asprak, oldPath), { status: 'closed', closedAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    await updateDoc(doc(aslab, oldPath), { topik: 'Koreksi topik', updatedAt: serverTimestamp() });
+    await updateDoc(doc(aslab, oldPath), { archived: true, updatedAt: serverTimestamp() });
+    assert.equal((await getDocFromServer(doc(aslab, oldPath))).data().topik, 'Koreksi topik');
+    const oldUnopened = sessionPath('unopened-history');
+    await setDoc(doc(admin, oldUnopened), { ...session, ...onDate(day(-1)) });
+    await denied(updateDoc(doc(aslab, oldUnopened), {
+      jamSelesai: '11:00', endAt: day(-1) + 'T11:00:00', updatedAt: serverTimestamp(),
+    }));
+    await updateDoc(doc(aslab, oldUnopened), { topik: 'Koreksi sesi lama', updatedAt: serverTimestamp() });
+    await updateDoc(doc(aslab, oldUnopened), { archived: true, updatedAt: serverTimestamp() });
+  });
+
+  await t.test('Asprak may schedule only in a verified physical assignment while historical metadata stays editable', async () => {
+    const ordinaryClass = namespace + '-assignment-class';
+    const alternateLab = namespace + '-assignment-other-lab';
+    const alternateSchedule = namespace + '-assignment-schedule';
+    const ref = doc(admin, 'labAssignments', ordinaryClass + '_' + asprakUid);
+    await setDoc(doc(admin, 'classes', ordinaryClass), { nama: 'Kelas lama', praktikumId: courseId });
+    await setDoc(doc(admin, 'laboratories', ordinaryClass), lab);
+    await setDoc(doc(admin, 'laboratories', alternateLab), lab);
+    await setDoc(doc(admin, 'schedules', alternateSchedule), { ...schedule, classId: ordinaryClass });
+    const data = { ...session, classId: ordinaryClass, scheduleId: alternateSchedule, labId: ordinaryClass };
+    const path = sessionPath('assignment');
+    await setDoc(ref, { uid: asprakUid, classId: ordinaryClass, courseId, active: true });
+    await denied(setDoc(doc(asprak, path), { ...data, ...timestamps() }));
+    await setDoc(ref, { ...assignment, labId: ordinaryClass, active: false });
+    await denied(setDoc(doc(asprak, path), { ...data, ...timestamps() }));
+    await setDoc(ref, { ...assignment, labId: ordinaryClass });
+    await denied(setDoc(doc(asprak, path), { ...data, labId: alternateLab, ...timestamps() }));
+    await denied(setDoc(doc(anonymous, path), { ...data, ...timestamps() }));
+    await setDoc(doc(asprak, path), { ...data, ...timestamps() });
+    await denied(updateDoc(doc(asprak, path), { labId: alternateLab, updatedAt: serverTimestamp() }));
+    await updateDoc(doc(aslab, path), { labId: alternateLab, updatedAt: serverTimestamp() });
+    await denied(updateDoc(doc(asprak, path), { ...onDate(day(2)), updatedAt: serverTimestamp() }));
+    await updateDoc(doc(asprak, path), { topik: 'Metadata tetap sah', updatedAt: serverTimestamp() });
   });
 
   await t.test('only authorized Aslab or Asprak can archive unopened or closed sessions', async () => {
@@ -346,9 +456,11 @@ test('scoped Firestore writes against the local emulator', {
     await setDoc(doc(admin, sessionPath('foreign')), {
       ...session, classId: foreignClass, courseId: foreignCourse, praktikumId: foreignCourse, labId: foreignClass,
     });
-    await denied(updateDoc(doc(aslab, sessionPath('foreign')), archive));
     await denied(updateDoc(doc(asprak, sessionPath('foreign')), archive));
     await denied(updateDoc(doc(asprak, sessionPath('open')), archive));
+    await denied(updateDoc(doc(aslab, sessionPath('open')), archive));
+    await denied(updateDoc(doc(anonymous, sessionPath('foreign')), archive));
+    await updateDoc(doc(aslab, sessionPath('foreign')), archive);
     await denied(updateDoc(doc(student, sessionPath('scheduled')), archive));
     await denied(updateDoc(doc(asprak, sessionPath('scheduled')), { ...archive, topik: 'Tidak boleh' }));
     await updateDoc(doc(asprak, sessionPath('scheduled')), archive);
@@ -392,12 +504,18 @@ test('scoped Firestore writes against the local emulator', {
     const scoped = getDocsFromServer(query(collection(aslab, 'leaveRequests'), where('classId', '==', classId)));
     assert.ok((await scoped).docs.some((snapshot) => snapshot.ref.path === scopedPath));
     await denied(getDocsFromServer(collection(aslab, 'leaveRequests')));
-    await denied(getDocFromServer(doc(aslab, foreignPath)));
-    await denied(updateDoc(doc(aslab, foreignPath), { ...decision, reviewedBy: aslabUid }));
+    assert.equal((await getDocFromServer(doc(aslab, foreignPath))).exists(), true);
+    await denied(getDocFromServer(doc(asprak, foreignPath)));
+    await denied(updateDoc(doc(asprak, foreignPath), decision));
+    await denied(updateDoc(doc(anonymous, foreignPath), { ...decision, reviewedBy: aslabUid }));
+    await denied(updateDoc(doc(aslab, foreignPath), decision));
+    await denied(updateDoc(doc(aslab, foreignPath), { ...decision, reviewedBy: aslabUid, reviewedAt: forged }));
+    await denied(updateDoc(doc(aslab, foreignPath), { ...decision, reviewedBy: aslabUid, updatedAt: forged }));
+    await updateDoc(doc(aslab, foreignPath), { ...decision, reviewedBy: aslabUid });
     await updateDoc(doc(aslab, scopedPath), { ...decision, reviewedBy: aslabUid, reviewNote: 'Disetujui' });
   });
 
-  await t.test('self-service profile changes keep academic identity immutable and membership writes require scope', async () => {
+  await t.test('only Aslab manages membership across valid courses and academic identity stays immutable', async () => {
     const newcomer = namespace + '-new-student';
     const newcomerDb = client({ sub: newcomer });
     const profile = { uid: newcomer, role: 'praktikan', nama: 'Nama Uji', nim: '001234', ...timestamps() };
@@ -409,7 +527,16 @@ test('scoped Firestore writes against the local emulator', {
     await updateDoc(ref, { nama: 'Nama Baru', updatedAt: serverTimestamp() });
     const member = { uid: newcomer, nama: 'Nama Baru', nim: '001234', active: true, ...timestamps() };
     await setDoc(doc(aslab, 'classMembers', classId + '_' + newcomer), { ...member, classId });
-    await denied(setDoc(doc(aslab, 'classMembers', foreignClass + '_' + newcomer), { ...member, classId: foreignClass }));
+    await setDoc(doc(aslab, 'classMembers', foreignClass + '_' + newcomer), { ...member, classId: foreignClass });
+    for (const db of [asprak, student, anonymous]) {
+      await denied(updateDoc(doc(db, 'classMembers', foreignClass + '_' + newcomer), {
+        active: false, updatedAt: serverTimestamp(),
+      }));
+    }
+    await denied(updateDoc(doc(aslab, 'classMembers', foreignClass + '_' + newcomer), {
+      classId, updatedAt: serverTimestamp(),
+    }));
+    await denied(setDoc(doc(aslab, 'classMembers', 'missing_' + newcomer), { ...member, classId: 'missing' }));
   });
 
   await t.test('attendance notes accept up to 120 characters and payments stay server-only', async () => {

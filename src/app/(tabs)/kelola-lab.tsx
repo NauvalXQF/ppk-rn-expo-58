@@ -22,27 +22,17 @@ import { useLaboratoryData } from '@/features/maps/useMapsData';
 import { NotificationBell } from '@/features/notifications/NotificationBell';
 import type { BulkType } from '@/services/aslab/bulkCsvService';
 import { getFirebaseDb } from '@/config/firebase';
+import { activeLaboratories, readLaboratoryCourse, type LaboratoryCourse } from '@/services/maps/laboratories';
 import type { Laboratory } from '@/types/laboratory';
 import { Redirect } from 'expo-router';
-import { collection, getDocs } from 'firebase/firestore';
-import { useEffect, useMemo, useState } from 'react';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { useEffect, useState } from 'react';
 import {
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
-
-interface CourseItem {
-  id: string;
-  kode: string;
-  nama: string;
-}
-
-const DEFAULT_COURSES: CourseItem[] = [
-  { id: 'praktikum-ppk', kode: 'IF2104', nama: 'Praktikum Pemrograman Komputer' },
-  { id: 'praktikum-bd', kode: 'IF2105', nama: 'Praktikum Basis Data' },
-];
 
 interface ToolRowProps {
   icon: AppIconName;
@@ -85,42 +75,30 @@ function ToolRow({
 
 export default function KelolaLabScreen() {
   const { pengguna } = useAuth();
+  const isAslab = pengguna?.role === 'aslab';
   const labData = useLaboratoryData(true);
   const laboratories = (labData.snapshot?.laboratories ?? []) as Laboratory[];
 
-  const [remoteCourses, setRemoteCourses] = useState<CourseItem[]>([]);
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(DEFAULT_COURSES[0].id);
+  const [catalog, setCatalog] = useState<{ courses: LaboratoryCourse[]; fromCache: boolean }>();
+  const [catalogError, setCatalogError] = useState(false);
+  const [selectedCourseId, setSelectedCourseId] = useState<string>();
 
   useEffect(() => {
-    let active = true;
-    const db = getFirebaseDb();
-    getDocs(collection(db, 'courses'))
-      .then((snap) => {
-        if (!active || snap.empty) return;
-        const loaded = snap.docs
-          .map((d) => {
-            const data = d.data() as Record<string, unknown>;
-            return {
-              id: d.id,
-              kode: String(data.kode ?? d.id),
-              nama: String(data.nama ?? d.id),
-            };
-          })
-          .filter((c) => Boolean(c.nama));
-        if (loaded.length > 0) {
-          setRemoteCourses(loaded);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
+    if (!isAslab) return;
+    return onSnapshot(collection(getFirebaseDb(), 'courses'), { includeMetadataChanges: true }, (snapshot) => {
+      if (snapshot.metadata.hasPendingWrites) return;
+      const courses = snapshot.docs.flatMap((doc) => {
+        const course = readLaboratoryCourse(doc.id, doc.data());
+        return course ? [course] : [];
+      }).sort((a, b) => a.kode.localeCompare(b.kode, 'id'));
+      setCatalog({ courses, fromCache: snapshot.metadata.fromCache });
+      setCatalogError(false);
+    }, () => setCatalogError(true));
+  }, [isAslab]);
 
-  const availableCourses = useMemo(
-    () => (remoteCourses.length > 0 ? remoteCourses : DEFAULT_COURSES),
-    [remoteCourses],
-  );
+  const courses = catalog?.courses ?? [];
+  const availableCourses = courses.filter((course) => course.aktif);
+  const catalogReady = catalog?.fromCache === false && !catalogError;
   const [selectedLabId, setSelectedLabId] = useState<string>('');
   const [bulkModalType, setBulkModalType] = useState<BulkType | null>(null);
   const [transferModalVisible, setTransferModalVisible] = useState(false);
@@ -128,27 +106,47 @@ export default function KelolaLabScreen() {
   const [singleLabModalVisible, setSingleLabModalVisible] = useState(false);
   const [editingLabId, setEditingLabId] = useState<string | null>(null);
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   if (pengguna && pengguna.role !== 'aslab') {
     return <Redirect href="/jadwal" />;
   }
 
-  const selectedCourse =
-    availableCourses.find((c) => c.id === selectedCourseId) ?? availableCourses[0];
-  if (!selectedCourse) {
-    return (
-      <ScreenContainer variant="gradient" hasTabBar={true}>
-        <InfoBanner message="Belum ada mata kuliah yang dapat Anda kelola." />
-      </ScreenContainer>
-    );
-  }
-  const activeLabs = laboratories.filter(
-    (l: Laboratory) => l.aktif && l.courseId === selectedCourse.id,
-  );
+  const selectedCourse = availableCourses.find((course) => course.id === selectedCourseId);
+  const activeLabs = activeLaboratories(laboratories, selectedCourse?.id);
   const currentLab =
     activeLabs.find((l: Laboratory) => l.id === selectedLabId) ?? activeLabs[0];
+  const targetCourse = availableCourses.find((course) => course.id === currentLab?.courseId);
+  const creationCourse = selectedCourse ?? (availableCourses.length === 1 ? availableCourses[0] : undefined);
+  const bulkCourse = bulkModalType === 'laboratorium' ? creationCourse : targetCourse;
+  const transferCourse = selectedCourse ?? targetCourse;
+  const transferLabs = transferCourse ? activeLaboratories(laboratories, transferCourse.id) : [];
+  const editingLab = laboratories.find((lab) => lab.id === editingLabId);
+
+  function checkCourseCatalog() {
+    setActionError(null);
+    if (catalogReady && availableCourses.length > 0) return true;
+    setActionError(catalogReady
+      ? 'Belum ada mata kuliah aktif. Minta pengelola menyiapkan katalog mata kuliah di Firestore.'
+      : 'Katalog mata kuliah belum terkonfirmasi. Periksa koneksi lalu coba lagi.');
+    return false;
+  }
+
+  function checkTargetLab() {
+    if (!checkCourseCatalog()) return false;
+    if (currentLab && targetCourse) return true;
+    setActionError('Pilih laboratorium yang tertaut ke mata kuliah aktif.');
+    return false;
+  }
 
   function openBulkModal(type: BulkType) {
+    if (type === 'laboratorium') {
+      if (!checkCourseCatalog()) return;
+      if (!creationCourse) {
+        setActionError('Pilih filter mata kuliah untuk menentukan tujuan impor laboratorium.');
+        return;
+      }
+    } else if (!checkTargetLab()) return;
     setFeedbackSuccess(null);
     setBulkModalType(type);
   }
@@ -158,6 +156,7 @@ export default function KelolaLabScreen() {
   }
 
   function handleOpenAddLab() {
+    if (!checkCourseCatalog()) return;
     setEditingLabId(null);
     setSingleLabModalVisible(true);
   }
@@ -165,6 +164,7 @@ export default function KelolaLabScreen() {
   function handleOpenEditLab(labId: string) {
     setSelectedLabId(labId);
     setEditingLabId(labId);
+    setActionError(null);
     setSingleLabModalVisible(true);
   }
 
@@ -193,17 +193,24 @@ export default function KelolaLabScreen() {
         {feedbackSuccess ? (
           <InfoBanner tone="success" message={feedbackSuccess} />
         ) : null}
+        {actionError ? <InfoBanner tone="warning" message={actionError} /> : null}
+        {catalogError ? (
+          <InfoBanner tone="warning" message="Katalog mata kuliah gagal dimuat dari Firestore." />
+        ) : !actionError && catalogReady && availableCourses.length === 0 ? (
+          <InfoBanner tone="warning" message="Belum ada mata kuliah aktif. Minta pengelola menyiapkan katalog mata kuliah di Firestore." />
+        ) : null}
 
         {/* 1. Pemilih Mata Kuliah */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Mata Kuliah</Text>
           <View style={styles.courseChipRow}>
+            <FilterChip label="Semua" active={!selectedCourse} onPress={() => { setSelectedCourseId(undefined); setActionError(null); }} />
             {availableCourses.map((course) => (
               <FilterChip
                 key={course.id}
                 label={`${course.kode} · ${course.nama}`}
-                active={selectedCourse.id === course.id}
-                onPress={() => setSelectedCourseId(course.id)}
+                active={selectedCourse?.id === course.id}
+                onPress={() => { setSelectedCourseId(course.id); setActionError(null); }}
               />
             ))}
           </View>
@@ -229,6 +236,7 @@ export default function KelolaLabScreen() {
             <View style={styles.labsList}>
               {activeLabs.map((lab: Laboratory) => {
                 const isCurrent = currentLab?.id === lab.id;
+                const linkedCourse = courses.find((course) => course.id === lab.courseId);
                 return (
                   <AppCard
                     key={lab.id}
@@ -258,6 +266,13 @@ export default function KelolaLabScreen() {
                       </View>
 
                       <View style={styles.kvContainer}>
+                        <View style={styles.kvRow}>
+                          <Text style={styles.kvKey}>Mata Kuliah</Text>
+                          <Text style={styles.kvVal}>
+                            {linkedCourse ? `${linkedCourse.kode}${linkedCourse.aktif ? '' : ' (nonaktif)'}`
+                              : lab.courseId ? 'Belum terverifikasi' : 'Belum ditetapkan'}
+                          </Text>
+                        </View>
                         <View style={styles.kvRow}>
                           <Text style={styles.kvKey}>Lokasi</Text>
                           <Text style={styles.kvVal}>{lab.gedung || 'Belum diatur'}</Text>
@@ -291,7 +306,7 @@ export default function KelolaLabScreen() {
               iconBg={Colors.neutralSoft}
               iconColor={Colors.text}
               title="Impor Data Laboratorium"
-              subtitle={`Tambah banyak lab untuk ${selectedCourse.kode}`}
+              subtitle={creationCourse ? `Tambah banyak lab untuk ${creationCourse.kode}` : 'Pilih mata kuliah tujuan'}
               onPress={() => openBulkModal('laboratorium')}
             />
             <ToolRow
@@ -317,11 +332,7 @@ export default function KelolaLabScreen() {
                   : 'Pilih laboratorium terlebih dahulu'
               }
               onPress={() => {
-                if (!currentLab) {
-                  setFeedbackSuccess(null);
-                  return;
-                }
-                setManageAsprakVisible(true);
+                if (checkTargetLab()) setManageAsprakVisible(true);
               }}
             />
             <ToolRow
@@ -342,7 +353,9 @@ export default function KelolaLabScreen() {
               iconColor={Colors.text}
               title="Transfer Anggota Antar Lab"
               subtitle="Pindahkan tanpa ubah jadwal"
-              onPress={() => setTransferModalVisible(true)}
+              onPress={() => {
+                if (checkTargetLab()) setTransferModalVisible(true);
+              }}
               last={true}
             />
           </AppCard>
@@ -353,13 +366,13 @@ export default function KelolaLabScreen() {
       </View>
 
       {/* Bulk Insert Modal */}
-      {bulkModalType && pengguna ? (
+      {bulkModalType && pengguna && bulkCourse ? (
         <BulkInsertModal
           visible={Boolean(bulkModalType)}
           type={bulkModalType}
           actor={pengguna}
-          courseId={selectedCourse.id}
-          courseNama={selectedCourse.nama}
+          courseId={bulkCourse.id}
+          courseNama={bulkCourse.nama}
           targetLabId={currentLab?.id}
           targetLabNama={currentLab?.nama}
           onClose={() => setBulkModalType(null)}
@@ -372,20 +385,20 @@ export default function KelolaLabScreen() {
         <MemberTransferModal
           visible={transferModalVisible}
           actor={pengguna}
-          laboratories={activeLabs}
+          laboratories={transferLabs}
           onClose={() => setTransferModalVisible(false)}
           onSuccess={handleSuccess}
         />
       ) : null}
 
       {/* Manage Asprak Modal */}
-      {manageAsprakVisible && pengguna && currentLab ? (
+      {manageAsprakVisible && pengguna && currentLab && targetCourse ? (
         <ManageAsprakModal
           visible={manageAsprakVisible}
           actor={pengguna}
           labId={currentLab.id}
           labNama={currentLab.nama}
-          courseId={selectedCourse.id}
+          courseId={targetCourse.id}
           onClose={() => setManageAsprakVisible(false)}
           onSuccess={handleSuccess}
         />
@@ -397,10 +410,10 @@ export default function KelolaLabScreen() {
           visible={singleLabModalVisible}
           actor={pengguna}
           laboratories={laboratories}
+          courses={courses}
           initialLabId={editingLabId}
-          initialCourseId={selectedCourse.id}
-          courseNama={selectedCourse.nama}
-          writable={true}
+          initialCourseId={editingLab?.courseId ?? creationCourse?.id}
+          writable={catalogReady && labData.snapshot?.fromCache === false}
           onClose={() => setSingleLabModalVisible(false)}
         />
       ) : null}

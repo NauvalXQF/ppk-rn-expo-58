@@ -609,7 +609,12 @@ test('the Firestore activity adapter excludes archived, cancelled, and malformed
     onSessions: ({ items }) => assert.deepEqual(items.map(({ id, labId }) => [id, labId]), [
       ['valid', 'lab-a'], ['missing-lab', ''], ['space-padded-lab', ' lab-a '], ['invalid-path', ''],
     ]),
-    onSchedules: ({ items }) => assert.deepEqual(items.map(({ id }) => id), ['valid', 'weekly']),
+    onSchedules: ({ items }) => {
+      assert.deepEqual(items.map(({ id }) => id), ['valid', 'weekly', 'mixed']);
+      assert.equal(items[2].start, details.startAt);
+      assert.equal(items[2].end, details.endAt);
+      assert.equal('weekday' in items[2], false);
+    },
   });
   try {
     listeners.sessions(snapshot([
@@ -625,6 +630,7 @@ test('the Firestore activity adapter excludes archived, cancelled, and malformed
     listeners.schedules(snapshot([
       ['valid', details],
       ['weekly', weekly],
+      ['mixed', { ...weekly, startAt: details.startAt, endAt: details.endAt }],
       ['cancelled', { ...details, status: 'cancelled' }],
       ['archived', { ...details, archived: true }],
       ['bad-date', { ...weekly, startAt: '2026-02-30T10:00:00' }],
@@ -724,6 +730,9 @@ test('lab CRUD persists the master schema and waits for acknowledgements or erro
     'firebase/firestore': {
       collection: (_db, name) => name,
       doc: (ref, ...path) => ({ id: path.at(-1) ?? 'generated-id', collection: typeof ref === 'string' ? ref : path[0] }),
+      getDocFromServer: async ({ id }) => ({
+        data: () => id === 'missing' ? undefined : { kode: 'A', nama: 'Mata Kuliah A', aktif: id === 'course-a' },
+      }),
       serverTimestamp: () => 'server-time',
       writeBatch: () => ({
         set: (ref, payload) => writes.push({ method: 'create', ref, payload }),
@@ -734,20 +743,23 @@ test('lab CRUD persists the master schema and waits for acknowledgements or erro
     '@/config/firebase': { getFirebaseDb: () => ({}) },
     './laboratories': laboratories,
   });
-  const actor = { uid: 'assistant', role: 'aslab', managedCourseIds: ['course-a'] };
+  const actor = { uid: 'assistant', role: 'aslab', managedCourseIds: ['different-course'] };
   const student = { uid: 'student', role: 'praktikan' };
   await assert.rejects(saveLaboratory(student, lab), /Hanya aslab/);
   await assert.rejects(archiveLaboratory(student, lab.id), /Hanya aslab/);
   await assert.rejects(saveLaboratory(actor, { ...lab, radiusMeters: 5 }), /Radius/);
+  await assert.rejects(saveLaboratory(actor, lab), /Pilih mata kuliah aktif/);
+  await assert.rejects(saveLaboratory(actor, { ...lab, courseId: 'inactive' }), /nonaktif/);
+  await assert.rejects(saveLaboratory(actor, { ...lab, courseId: 'missing' }), /belum tersedia/);
   assert.deepEqual(writes, []);
 
   let confirmed = false;
-  const creating = saveLaboratory(actor, { ...lab, nama: ' Lab A ' }).then(() => { confirmed = true; });
+  const creating = saveLaboratory(actor, { ...lab, nama: ' Lab A ', courseId: 'course-a' }).then(() => { confirmed = true; });
   await flushAsyncWork();
   assert.equal(confirmed, false);
   assert.deepEqual(writes[0], {
     method: 'create', ref: { collection: 'laboratories', id: 'generated-id' },
-    payload: { ...lab, courseId: 'course-a', id: 'generated-id', updatedBy: actor.uid,
+    payload: { ...lab, courseId: 'course-a', courseNama: 'Mata Kuliah A', id: 'generated-id', updatedBy: actor.uid,
       updatedAt: 'server-time', createdBy: actor.uid, createdAt: 'server-time' },
   });
   assert.deepEqual(writes[1], {
@@ -822,9 +834,9 @@ test('the maps screen closes an archived marker selection and preserves the atte
     },
     './useUserLocation': { useUserLocation: () => ({ state: { status: 'located' } }) },
   });
-  function render() {
+  function render(role = 'praktikan') {
     cursor = 0;
-    return jsxElements(MapsScreen({ actor: { uid: 'student', role: 'praktikan' } }));
+    return jsxElements(MapsScreen({ actor: { uid: 'student', role } }));
   }
   const map = () => render().find(({ type }) => type === 'map');
   const sheet = () => render().find(({ type }) => type === 'activity');
@@ -842,12 +854,22 @@ test('the maps screen closes an archived marker selection and preserves the atte
   assert.deepEqual(map().props.laboratories, []);
   currentLabs = [lab];
   assert.equal(sheet(), undefined);
+  const aslabMap = render('aslab');
+  const manage = aslabMap.find((item) => item.type === 'button' && item.props.label === 'Kelola lab');
+  assert.ok(manage);
+  assert.equal(aslabMap.some(({ type }) => type === 'management'), false);
+  manage.props.onPress();
+  assert.equal(navigations.at(-1), '/kelola-lab');
 });
 
 test('lab form confirms writes, prevents double-submit, and keeps the draft on failure', async () => {
   const states = [];
   const refs = new Map();
   const pending = [];
+  const submitted = [];
+  const courseA = { id: 'course-a', kode: 'A', nama: 'Mata Kuliah A', aktif: true };
+  const courseB = { id: 'course-b', kode: 'B', nama: 'Mata Kuliah B', aktif: true };
+  let courses = [courseA];
   let cursor = 0;
   const { LabManagementModal } = loadMapsSource('features/maps/LabManagementModal.tsx', {
     react: {
@@ -872,7 +894,10 @@ test('lab form confirms writes, prevents double-submit, and keeps the draft on f
     'expo-location': {},
     '@/constants/theme': { Colors: {}, FontSize: {}, Spacing: {} },
     '@/services/maps/laboratoryService': {
-      saveLaboratory: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+      saveLaboratory: (_actor, input) => {
+        submitted.push(input);
+        return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+      },
     },
     '@/services/maps/laboratories': laboratories,
     './LaboratoryMap': { LabPreview: 'preview' },
@@ -881,7 +906,8 @@ test('lab form confirms writes, prevents double-submit, and keeps the draft on f
   function elements() {
     cursor = 0;
     const tree = LabManagementModal({
-      visible: true, actor: { role: 'aslab' }, laboratories: [lab], writable: true,
+      visible: true, actor: { role: 'aslab', managedCourseIds: ['course-a'] },
+      laboratories: [{ ...lab, courseId: 'course-a' }], courses, writable: true,
     });
     return jsxElements(tree);
   }
@@ -900,6 +926,85 @@ test('lab form confirms writes, prevents double-submit, and keeps the draft on f
   await flushAsyncWork();
   assert.ok(button('Tambah laboratorium'));
   assert.ok(elements().some((item) => item.type === 'banner' && item.props.tone === 'success'));
+  courses = [courseA, courseB, { id: 'inactive', kode: 'C', nama: 'Nonaktif', aktif: false }];
+  button('Tambah laboratorium').props.onPress();
+  assert.equal(button('Simpan laboratorium').props.disabled, true);
+  assert.equal(button('C · Nonaktif'), undefined);
+  button('B · Mata Kuliah B').props.onPress();
+  assert.equal(button('Simpan laboratorium').props.disabled, false);
+  button('Simpan laboratorium').props.onPress();
+  assert.equal(submitted.at(-1).courseId, 'course-b');
+  pending[2].resolve();
+  await flushAsyncWork();
+});
+
+test('Kelola Lab lists legacy labs in Semua and filters only exact courses', () => {
+  const states = [];
+  let cursor = 0;
+  let loadCatalog;
+  const activeLabs = [
+    { ...lab, courseId: 'course-a' },
+    { ...lab, id: 'lab-b', nama: 'Lab B' },
+    { ...lab, id: 'lab-c', nama: 'Lab C', courseId: 'course-b' },
+    { ...lab, id: 'archived', nama: 'Arsip', aktif: false },
+  ];
+  const { default: KelolaLabScreen } = loadMapsSource('app/(tabs)/kelola-lab.tsx', {
+    react: {
+      useState(initial) {
+        const i = cursor++;
+        if (!(i in states)) states[i] = initial;
+        return [states[i], (next) => { states[i] = next; }];
+      },
+      useEffect: (effect) => { loadCatalog ??= effect; },
+    },
+    'react-native': { StyleSheet: { create: (styles) => styles }, View: 'view', Text: 'text', TouchableOpacity: 'touch' },
+    'expo-router': { Redirect: 'redirect' },
+    'firebase/firestore': {
+      collection: () => ({}),
+      onSnapshot: (_ref, _options, onData) => onData({
+        metadata: { hasPendingWrites: false, fromCache: false },
+        docs: ['a', 'b'].map((id) => ({
+          id: 'course-' + id, data: () => ({ kode: id, nama: 'Mata Kuliah ' + id, aktif: true }),
+        })),
+      }),
+    },
+    '@/components/ui/AppButton': { AppButton: 'button' },
+    '@/components/ui/AppCard': { AppCard: 'card' },
+    '@/components/ui/AppIcon': { AppIcon: 'icon' },
+    '@/components/ui/FilterChip': { FilterChip: 'chip' },
+    '@/components/ui/InfoBanner': { InfoBanner: 'banner' },
+    '@/components/ui/ScreenContainer': { ScreenContainer: 'screen' },
+    '@/components/ui/SkeletonCard': { SkeletonCard: 'skeleton' },
+    '@/constants/theme': { Colors: {}, FontFamily: {}, FontSize: {}, Radius: {}, Spacing: {} },
+    '@/config/firebase': { getFirebaseDb: () => ({}) },
+    '@/contexts/AuthContext': { useAuth: () => ({ pengguna: { role: 'aslab' } }) },
+    '@/features/aslab/BulkInsertModal': { BulkInsertModal: 'bulk' },
+    '@/features/aslab/ManageAsprakModal': { ManageAsprakModal: 'assignment' },
+    '@/features/aslab/MemberTransferModal': { MemberTransferModal: 'transfer' },
+    '@/features/maps/LabManagementModal': { LabManagementModal: 'editor' },
+    '@/features/practicum/PracticumCrudSection': { PracticumCrudSection: 'practicum' },
+    '@/features/maps/useMapsData': { useLaboratoryData: () => ({ snapshot: { laboratories: activeLabs, fromCache: false } }) },
+    '@/features/notifications/NotificationBell': { NotificationBell: 'bell' },
+    '@/services/maps/laboratories': laboratories,
+  });
+  const render = () => {
+    cursor = 0;
+    return jsxElements(KelolaLabScreen());
+  };
+  const text = () => render().filter((item) => item.type === 'text').map((item) => item.props.children);
+  render();
+  loadCatalog();
+  assert.ok(text().includes('Lab A'));
+  assert.ok(text().includes('Lab B'));
+  assert.ok(text().includes('Lab C'));
+  assert.ok(text().includes('Belum ditetapkan'));
+  assert.ok(!text().includes('Arsip'));
+  render().find((item) => item.type === 'chip' && item.props.label === 'b · Mata Kuliah b').props.onPress();
+  assert.ok(text().includes('Lab C'));
+  assert.ok(!text().includes('Lab B'));
+  assert.ok(!text().includes('Lab A'));
+  render().find((item) => item.type === 'chip' && item.props.label === 'Semua').props.onPress();
+  assert.ok(text().includes('Lab B'));
 });
 
 test('the picker bridge validates coordinates, radius, sequence and document instance', () => {
@@ -1150,7 +1255,8 @@ test('confirming the picker changes only the form draft until Save and cancel re
   function elements() {
     cursor = 0;
     return jsxElements(LabManagementModal({
-      visible: true, actor: { role: 'aslab' }, laboratories: [lab], location, writable: true,
+      visible: true, actor: { role: 'aslab' }, laboratories: [{ ...lab, courseId: 'course-a' }],
+      courses: [{ id: 'course-a', kode: 'A', nama: 'Mata Kuliah A', aktif: true }], location, writable: true,
     }));
   }
   const button = (label) => elements().find((item) => item.type === 'button' && item.props.label === label).props;

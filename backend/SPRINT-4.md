@@ -49,7 +49,7 @@ Provisioning menerima sampai 100 baris **dan** mengikuti batas body Express 16 K
 
 ## Persiapan Rules dan data lama
 
-- Periksa `users.managedCourseIds` terhadap dokumen `courses`. Backfill `laboratories.courseId`, `classes.praktikumId`, dan `labAssignments.courseId` setelah mencocokkan sumber akademik dan relasi kelas, lab, serta penugasan. Dokumen tanpa scope yang dapat dibuktikan melalui field wajib perlu ditangani oleh pengelola data sebelum dapat diedit dari klien.
+- Backfill `laboratories.courseId`, `classes.praktikumId`, dan `labAssignments.courseId` setelah mencocokkan sumber akademik dan relasi kelas, lab, serta penugasan. Dokumen yang relasinya belum dapat diverifikasi perlu diperiksa oleh pengelola data sebelum diedit dari klien.
 - Cocokkan jadwal lama dengan kelas dan mata kuliah. Normalisasi `jamMulai` dan `jamSelesai` ke `HH:mm` serta lengkapi field jadwal wajib sebelum mengedit atau mengarsipkan dokumen lama. Periksa referensi kelas/jadwal pada sesi dan pertahankan jejak waktu historis. Jalankan migrasi melalui proses tim yang disetujui setelah cadangan dan verifikasi.
 - Uji Rules di loopback dengan proyek `demo-ppk-rules` dan set `PPK_RULES_EMULATOR_PORT` ke port emulator. Roadmap deploy Rules tetap melalui review tim.
 
@@ -71,3 +71,65 @@ Status deny atau failure dapat berasal dari satu percobaan dalam order Snap yang
 - `.easignore` mengecualikan `backend/`, file environment lokal, dan pola kredensial. Pengecualian spesifik mengikutsertakan `google-services.json` dari checkout lokal. Simpan service account dan private key di luar repository dan arsip build. Kelola credential FCM V1 pada proyek EAS tim melalui akun yang berwenang. [Panduan .easignore](https://docs.expo.dev/build-reference/easignore/#adding-files-to-your-project-upload-with-easignore)
 - Pada environment EAS untuk profil build yang dipakai, isi enam variabel `EXPO_PUBLIC_FIREBASE_*` sesuai `.env.example` dan `EXPO_PUBLIC_API_BASE_URL` dengan origin HTTPS yang dijangkau perangkat. Untuk profil saat ini, periksa environment `development`, `preview`, dan `production` sesuai jenis build. Variabel `EXPO_PUBLIC_*` masuk ke bundle klien. [Variabel environment EAS](https://docs.expo.dev/eas/environment-variables/usage/)
 - Setelah FCM tersedia, buat dan pasang development build Android baru. Aktifkan PAYMENT_NOTIFICATION_WORKER=true untuk ketiga event pembayaran. Worker mengirim push dan aplikasi menampilkan audit serta menangani tap. Uji ketiganya dalam keadaan foreground, background, dan cold start pada perangkat fisik.
+## Katalog mata kuliah dan migrasi laboratorium
+
+Kelola Lab menampilkan lab aktif pada filter **Semua**, termasuk lab lama yang belum punya `courseId`. Membuat lab memerlukan dokumen mata kuliah aktif dengan `kode` dan `nama` yang valid di koleksi `courses`. Aslab mengelola semua mata kuliah. Field lama `managedCourseIds` dipertahankan sebagai metadata. Provisioning dan keputusan izin tetap memeriksa role serta relasi dokumen masing-masing.
+
+### Menyiapkan katalog
+
+Jalankan dari folder `backend/`. Untuk uji lokal, arahkan `FIRESTORE_EMULATOR_HOST` ke emulator loopback dan pilih proyek demo.
+
+```powershell
+$env:FIRESTORE_EMULATOR_HOST = '127.0.0.1:8797'
+node ./scripts/seed-courses.mjs --project=demo-ppk-rules
+node ./scripts/seed-courses.mjs --project=demo-ppk-rules --apply
+```
+
+Untuk Firestore aktif, pengelola yang berwenang memakai Application Default Credentials dan memberikan project ID yang sudah diverifikasi. Tinjau dry-run dengan perintah yang sama tanpa `--apply`. Tambahkan `--apply` hanya setelah tim menyetujui perubahan data. Script hanya membuat dokumen katalog resmi yang belum ada. Dokumen existing, termasuk mata kuliah nonaktif, dipertahankan.
+
+### Audit dan perbaikan data lama
+
+1. Siapkan ekspor data dan audit baca-saja. Cocokkan `courses/{courseId}` dengan katalog akademik. Periksa `id`, `kode`, `nama`, `aktif`, serta kebijakan toleransi dan denda. Catat entri yang hilang, tidak aktif, atau tidak lengkap.
+2. Temukan Lab B dan Lab D dengan **ID dokumen**, lalu minta PM mengonfirmasi **ID mata kuliah resmi per lab** dan kelas pasangannya. Cocokkan nama, kode, dan gedung dengan katalog. Nama lab saja belum cukup untuk menentukan mata kuliah.
+3. Untuk setiap lab yang dipetakan, cek `laboratories/{labId}.courseId` dan `classes/{labId}`. Kelas pasangan harus memakai `labId` yang sama serta `praktikumId` yang cocok. Periksa jadwal, sesi, dan keanggotaan yang merujuk ke kelas itu sebelum memperbaiki data. Catat kelas duplikat atau relasi silang untuk review.
+4. Periksa `users/{uid}` terhadap UID Firebase Auth, role kanonis `aslab`, serta role anggota. Cocokkan `labAssignments/{labId}_{uid}`, `courseId`, `active`, dan ringkasan `laboratories.asprakUids`. Pertahankan UID, identitas akademik, dan seluruh histori presensi serta pembayaran.
+5. Tinjau daftar perubahan dan uji terhadap salinan emulator. Setelah persetujuan, pengelola berwenang dapat memperbaiki relasi yang sudah terverifikasi melalui Admin SDK dalam batch per lab dan kelas. Verifikasi tampilan, assignment, provisioning, dan integritas histori sesudahnya.
+# Cutover validasi jadwal laboratorium
+
+`POST /api/practicum/schedules` menangani simpan dan arsip jadwal memakai Firebase ID token. Jadwal tetap tersimpan di koleksi `schedules`. Dokumen internal `scheduleCoordination/writes` dibuat pada transaksi tulis pertama. Dokumen tersebut dipakai untuk serialisasi transaksi, sehingga tidak ada bootstrap indeks reservasi atau migrasi skema wajib. Transaksi membaca jadwal, kelas, dan lab untuk memeriksa data legacy. Biaya baca dan kontensi transaksi perlu dievaluasi jika kalender tumbuh jauh melampaui skala aplikasi saat ini.
+
+## Audit sebelum cutover
+
+Jalankan dari `backend/` dengan akun operator berakses baca dan project yang telah diverifikasi.
+
+```powershell
+node --experimental-strip-types scripts/audit-schedules.mjs --project <project-id>
+```
+
+Perintah selalu read-only dan menghasilkan jumlah jadwal aktif, ID jadwal yang memakai `classes.labId`, jadwal yang belum dapat dipetakan, serta pasangan ID yang overlap per lab atau kelas. Pasangan yang melanggar kedua aturan dilaporkan pada kedua kategori. Interval mingguan dan bertanggal ikut dibandingkan. Exit `0` berarti audit bersih, `1` berarti perlu tindak lanjut, dan `2` berarti audit gagal atau argumen salah. Untuk emulator tetapkan `FIRESTORE_EMULATOR_HOST=127.0.0.1:<port>` dan gunakan project `demo-*`.
+
+Utamakan ID lab yang sah pada jadwal atau referensi `classes.labId` yang cocok dengan course. Identifikasi jadwal yang hanya mencatat nama ruang dan verifikasi pemetaannya dengan inventaris serta Aslab. Lab Informatika B dan D boleh digunakan untuk PPK setelah Aslab memastikan tidak ada penetapan mata kuliah atau kelas yang bertentangan. Aslab menentukan pemetaan lab dan kelas serta penyelesaian setiap overlap existing. Jadwal hanya boleh diperlakukan sebagai dummy berdasarkan bukti yang dapat diverifikasi. Sebelum penghapusan yang disetujui, periksa dependensi sesi dan histori. Jika sesi telah menunjuk jadwal, pertahankan tautan histori dan gunakan jadwal baru untuk perubahan lab yang akan membuat sesi itu tidak konsisten. Audit tidak mengubah data. Ulangi audit setelah koreksi yang disetujui.
+
+## Urutan aktivasi
+
+Deployment menunggu review, commit, integrasi main, audit data aktif, dan persetujuan eksekusi.
+
+1. Audit jadwal di lingkungan yang dituju dan selesaikan temuan. Siapkan backend dengan `SCHEDULE_WRITES_ENABLED=false` dan frontend baru dengan `EXPO_PUBLIC_API_BASE_URL`.
+2. Jadwalkan cutover setelah klien administratif baru tersedia. Publikasikan Rules yang menolak mutasi jadwal langsung. Lakukan audit akhir setelah write lama tertutup, lalu aktifkan `SCHEDULE_WRITES_ENABLED=true` hanya jika hasilnya siap. Simpan dan arsip jadwal berhenti selama jendela antara penutupan write lama dan aktivasi endpoint. Pembacaan, histori, dan operasi sesi tetap tersedia sesuai Rules. Klien lama harus diperbarui untuk menulis jadwal.
+3. Uji create, edit, dan arsip memakai klien baru pada lingkungan yang disetujui. Untuk menghentikan jalur tulis yang baru, nonaktifkan endpoint dengan membiarkan Rules tetap menolak write langsung.
+
+Mode offline tetap memuat data dummy. Aplikasi terhubung tidak lagi menyuntikkan jadwal dan sesi demo yang memakai nama ruang atau hari historis. Siapkan fixture Firestore yang bermakna lewat emulator terisolasi untuk demo integrasi.
+
+Jadwal bertanggal memakai `startAt` dan `endAt` sebagai prioritas, termasuk saat dokumen juga memiliki field mingguan. Timestamp Firestore, epoch milidetik, dan ISO dengan offset eksplisit bisa dibandingkan terhadap slot mingguan WIB. Audit dan backend mengecualikan interval bertanggal yang telah berakhir. ISO tanpa offset mengikuti zona perangkat di Maps. Selama interval itu mungkin masih aktif, audit menandainya belum terverifikasi dan backend menolak perubahan slot yang tidak dapat dipastikan aman. Konfirmasi zona waktu dari sumber data sebelum koreksi manual. Form mingguan tidak mengonversi jadwal bertanggal menjadi jadwal berulang.
+
+Perubahan pertama kali atas `classes.labId` pada kelas legacy melalui klien ditolak. Untuk koreksi yang disetujui, bekukan write jadwal, validasi referensi sesi, dan audit ulang sebelum mengaktifkan endpoint. Arsip jadwal dengan referensi rusak memerlukan keputusan operator atau PM dan tetap ditolak lewat endpoint.
+
+## Penghentian demo remote
+
+PM menyetujui penghapusan auto-seed dan tombol Muat Ulang Data Awal Praktikum. Lima tes baseline yang dihentikan bersama fiturnya mencakup seed pertama dan paralel termasuk penolakan Praktikan, prasyarat course demo aktif, database yang sudah berisi sesi termasuk arsip, pelestarian dokumen dan marker idempoten, serta pengabaian fixture di bawah kelas atau jadwal arsip. Assertion yang melarang Asprak menjalankan seeder sudah dihapus bersama jalur seed. Tes Rules tetap membuktikan marker dan jadwal tidak dapat ditulis langsung dari klien.
+
+## Waktu sesi dan penugasan Asprak
+
+Waktu mulai sesi memakai WIB dengan presisi menit, yaitu detik `00`. Rules membandingkan timestamp mulai dengan `request.time`. Tepat sama masih sah, tetapi request yang tiba setelah awal menit tersebut ditolak. Pilih menit mendatang dengan jeda yang cukup untuk latensi jaringan. Pembatasan berlaku pada create dan perubahan slot, sedangkan operasi histori tetap mengikuti role dan lifecycle existing.
+
+Penjadwalan Asprak memerlukan `labAssignments/{labId}_{uid}` aktif dengan `labId` terverifikasi. Model kelas pasangan memakai ID yang sama dengan lab. Periksa field lab, UID, course, dan status aktif pada assignment legacy sebelum cutover. Referensi kelas saja tidak memberi hak memilih lab lain.

@@ -27,7 +27,6 @@ import {
   saveClassToFirestore,
   saveScheduleToFirestore,
   saveSessionToFirestore,
-  seedInitialDataToFirestore,
   subscribePracticumRealtime,
   updateSessionStatusInFirestore,
 } from '@/services/practicumService';
@@ -383,6 +382,7 @@ export interface AppContextValue {
   loading: boolean;
   error: string | null;
   isRemote: boolean;
+  schedulingLabIds: readonly string[];
   clearError: () => void;
   bukaSesi: (sesiId: string) => Promise<void>;
   tutupSesi: (sesiId: string) => Promise<void>;
@@ -431,7 +431,6 @@ export interface AppContextValue {
     status?: StatusSesi;
   }) => Promise<Sesi>;
   hapusSesi: (sesiId: string) => Promise<void>;
-  seedDataAwal: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | undefined>(undefined);
@@ -451,6 +450,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   const [state, rawDispatch] = useReducer(appReducer, isRemote ? remoteInitialState : initialState);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [schedulingLabs, setSchedulingLabs] = useState<{ uid: string; ids: string[] }>();
   const currentUserRef = useRef(state.currentUser);
   const stateRef = useRef(state);
 
@@ -515,9 +515,10 @@ export function AppProvider({ children }: PropsWithChildren) {
       onSessions: (sesi) => {
         rawDispatch({ type: 'SYNC_FIRESTORE', payload: { sesi } });
       },
-      onAssignedLabs: (labIds) => {
+      onAssignedLabs: (labIds, schedulingLabIds) => {
         const cur = currentUserRef.current;
-        if (cur?.peran === 'asprak') {
+        if (cur?.peran === 'asprak' && cur.id === currentUserId) {
+          setSchedulingLabs({ uid: cur.id, ids: schedulingLabIds });
           rawDispatch({
             type: 'SYNC_FIRESTORE',
             payload: {
@@ -564,27 +565,6 @@ export function AppProvider({ children }: PropsWithChildren) {
     const subscribe = actor.role === 'praktikan' ? subscribePraktikanLeaves : subscribeAsistenLeaves;
     return subscribe(actor, onData, onError, repository);
   }, [isRemote, currentUserId, currentUserRole, assignedLabsKey, managedLeaveClassesKey]);
-
-  useEffect(() => {
-    const actor = currentUserRef.current;
-    if (
-      !isRemote ||
-      !currentUserId ||
-      !canManageClassesAndMembers(actor) ||
-      actor?.id !== currentUserId
-    ) {
-      return;
-    }
-
-    let aktif = true;
-    seedInitialDataToFirestore(actor, { onlyWhenSessionsEmpty: true }).catch((err: unknown) => {
-      if (aktif) {
-        const pesan = err instanceof Error ? err.message : 'Terjadi kesalahan pada operasi data.';
-        setError(`Gagal menginisialisasi data praktikum: ${pesan}`);
-      }
-    });
-    return () => { aktif = false; };
-  }, [isRemote, currentUserId, currentUserRole]);
 
   // Real-time listener Firestore untuk subcollection presensi per sesi
   const sessionIdsKey = useMemo(
@@ -846,7 +826,7 @@ export function AppProvider({ children }: PropsWithChildren) {
           ? state.sesi.find((s) => s.id === input.id)
           : undefined;
         const praktikumId = state.kelas.find((kelas) => kelas.id === input.kelasId)?.praktikumId;
-        const saved = await saveSessionToFirestore(state.currentUser, { ...input, praktikumId });
+        const saved = await saveSessionToFirestore(state.currentUser, { ...input, praktikumId }, previousSesi);
         if (!isRemote) {
           rawDispatch({ type: isUpdate ? 'UBAH_SESI' : 'TAMBAH_SESI', sesi: saved });
         }
@@ -888,13 +868,6 @@ export function AppProvider({ children }: PropsWithChildren) {
     [isRemote, runAsync, state.currentUser],
   );
 
-  const seedDataAwal = useCallback(
-    async () =>
-      runAsync(async () => {
-        await seedInitialDataToFirestore(currentUserRef.current);
-      }),
-    [runAsync],
-  );
 
   const dispatch: Dispatch<AppAction> = useCallback(
     (action: AppAction) => {
@@ -992,6 +965,8 @@ export function AppProvider({ children }: PropsWithChildren) {
       loading,
       error,
       isRemote,
+      schedulingLabIds: state.currentUser?.peran === 'asprak' && schedulingLabs?.uid === state.currentUser.id
+        ? schedulingLabs.ids : [],
       clearError,
       bukaSesi,
       tutupSesi,
@@ -1004,7 +979,6 @@ export function AppProvider({ children }: PropsWithChildren) {
       hapusJadwal,
       simpanSesi,
       hapusSesi,
-      seedDataAwal,
     }),
     [
       state,
@@ -1012,6 +986,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       loading,
       error,
       isRemote,
+      schedulingLabs,
       clearError,
       bukaSesi,
       tutupSesi,
@@ -1024,7 +999,6 @@ export function AppProvider({ children }: PropsWithChildren) {
       hapusJadwal,
       simpanSesi,
       hapusSesi,
-      seedDataAwal,
     ],
   );
 
