@@ -143,8 +143,7 @@ export function LabManagementModal({
   const draft = editor?.draft;
   const currentLab = laboratories.find((lab) => lab.id === editor?.id);
   const managedCourses = actor.managedCourseIds ?? [];
-  const courseId = managedCourses.includes(selectedCourseId ?? '')
-    ? selectedCourseId : managedCourses.length === 1 ? managedCourses[0] : undefined;
+  const courseId = selectedCourseId || (managedCourses.length === 1 ? managedCourses[0] : undefined);
   const latitude = decimal(draft?.latitude ?? '');
   const longitude = decimal(draft?.longitude ?? '');
   const radiusMeters = decimal(draft?.radiusMeters ?? '');

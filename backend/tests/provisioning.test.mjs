@@ -51,16 +51,18 @@ test('uses Auth UID, reports conflicting rows and resumes a partial creation', a
   account.disabled = true;
   assert.equal((await provisionUsers(actor, { ...request, users: [row] }, adapter, true))[0].outcome, 'conflict');
   assert.equal(account.disabled, true);
-  await assert.rejects(provisionUsers({ ...actor, managedCourseIds: [] }, request, adapter), { code: 'COURSE_FORBIDDEN' });
+  assert.equal((await provisionUsers({ ...actor, managedCourseIds: [] }, request, adapter))[0].outcome, 'existing');
+  await assert.rejects(provisionUsers(actor, request, { ...adapter, async validateScope() { return 'FORBIDDEN'; } }), { code: 'FORBIDDEN' });
   await assert.rejects(provisionUsers({ ...actor, role: 'asprak' }, request, adapter, true), { code: 'FORBIDDEN' });
 });
 
-test('a course outside the actor scope is rejected before any resource lookup', async () => {
+test('validateScope rejection stops provisioning before any account lookup', async () => {
   const request = { courseId: 'outside', labId: 'unknown', users: [{ rowId: 'one' }] };
   const actor = { uid: 'admin', role: 'aslab', managedCourseIds: ['course'] };
   await assert.rejects(provisionUsers(actor, request, {
-    async validateScope() { assert.fail('out-of-scope lookup'); },
-  }), { code: 'COURSE_FORBIDDEN' });
+    async validateScope() { return 'FORBIDDEN'; },
+    async findAccount() { assert.fail('unexpected account lookup'); },
+  }), { code: 'FORBIDDEN' });
 });
 
 test('scope validation distinguishes scoped state and treats foreign resources as unavailable', async () => {

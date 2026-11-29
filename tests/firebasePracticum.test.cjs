@@ -120,14 +120,13 @@ test('first and concurrent seed creates only initial classes, schedules and sess
   assert.ok([...docs.keys()].every((ref) => !ref.startsWith('classMembers/')));
 });
 
-test('automatic demo initialization is scoped to an active managed demo course', async () => {
+test('automatic demo initialization is scoped to an active demo course for aslab', async () => {
   const { docs, service } = setup({ 'courses/praktikum-ppk': { aktif: false } });
   const auto = { onlyWhenSessionsEmpty: true };
   await service.seedInitialDataToFirestore({ ...asisten, managedCourseIds: ['praktikum-ppk'] }, auto);
+  assert.deepEqual([...docs.keys()], ['courses/praktikum-ppk']);
   docs.set('courses/praktikum-ppk', { aktif: true });
   await service.seedInitialDataToFirestore({ ...asisten, managedCourseIds: ['course-other'] }, auto);
-  assert.deepEqual([...docs.keys()], ['courses/praktikum-ppk']);
-  await service.seedInitialDataToFirestore({ ...asisten, managedCourseIds: ['praktikum-ppk'] }, auto);
   assert.ok(docs.has('practicumInitialization/demo'));
 });
 

@@ -843,7 +843,7 @@ export async function seedInitialDataToFirestore(
   if (!db) throw new Error('Firebase belum dikonfigurasi untuk inisialisasi data.');
 
   if (onlyWhenSessionsEmpty) {
-    if (actor.peran !== 'aslab' || !actor.managedCourseIds?.includes('praktikum-ppk')) return;
+    if (actor.peran !== 'aslab') return;
     const course = await getDoc(doc(db, 'courses', 'praktikum-ppk'));
     if (!course.exists() || course.data().aktif !== true) return;
     const existing = await getDocsFromServer(query(collection(db, 'sessions'), limit(1)));

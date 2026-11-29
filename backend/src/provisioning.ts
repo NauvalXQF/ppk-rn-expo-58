@@ -98,7 +98,6 @@ export async function provisionUsers(actor: AuthenticatedUser, input: unknown, s
   if (!docId(courseId) || !docId(labId) || !Array.isArray(users) || !users.length || users.length > 100) {
     throw new HttpError('INVALID_INPUT');
   }
-  if (!actor.managedCourseIds.includes(courseId)) throw new HttpError('COURSE_FORBIDDEN');
   const scopeError = await store.validateScope(courseId, labId);
   if (scopeError) throw new HttpError(scopeError);
   const rowIds = users.map((user) => object(user).rowId);

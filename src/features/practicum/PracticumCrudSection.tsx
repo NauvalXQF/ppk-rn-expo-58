@@ -151,7 +151,10 @@ export function PracticumCrudSection() {
 
   const isStaffUserActor = isStaffUser(state.currentUser);
   const canManageAll = canManageClassesAndMembers(state.currentUser);
-  const managedCourses = state.currentUser?.peran === 'aslab' ? state.currentUser.managedCourseIds ?? [] : [];
+  const managedCourses =
+    state.currentUser?.peran === 'aslab'
+      ? (state.praktikum.length > 0 ? state.praktikum.map((p) => p.id) : ['praktikum-ppk', 'praktikum-bd'])
+      : [];
   const needsCourseSelection = isRemote && !editKelasId && managedCourses.length > 1;
   const effectiveTab: CrudTab =
     !canManageAll && (activeTab === 'kelas' || activeTab === 'peserta')

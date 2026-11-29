@@ -536,10 +536,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, [isRemote, currentUserId, currentUserRole]);
 
   const managedLeaveClassesKey = state.currentUser?.peran === 'aslab'
-    ? JSON.stringify(state.kelas
-      .filter((kelas) => state.currentUser?.peran === 'aslab'
-        && state.currentUser.managedCourseIds?.includes(kelas.praktikumId))
-      .map((kelas) => kelas.id).sort())
+    ? JSON.stringify(state.kelas.map((kelas) => kelas.id).sort())
     : '[]';
 
   useEffect(() => {
@@ -731,8 +728,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     async (input: { id?: string; nama: string; praktikumId?: string }) =>
       runAsync(async () => {
         const existing = state.kelas.find((kelas) => kelas.id === input.id);
-        const managed = state.currentUser?.peran === 'aslab' ? state.currentUser.managedCourseIds : undefined;
-        const praktikumId = existing?.praktikumId ?? input.praktikumId ?? (managed?.length === 1 ? managed[0] : undefined);
+        const praktikumId = existing?.praktikumId ?? input.praktikumId ?? 'praktikum-ppk';
         const saved = await saveClassToFirestore(state.currentUser, { ...input, praktikumId });
         rawDispatch({
           type: input.id ? 'UBAH_KELAS' : 'TAMBAH_KELAS',

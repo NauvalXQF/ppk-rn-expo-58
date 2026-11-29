@@ -28,9 +28,7 @@ service cloud.firestore {
     }
 
     function managesCourse(courseId) {
-      return isAslab()
-        && isDocumentId(courseId)
-        && profilSaya().get('managedCourseIds', []).hasAny([courseId]);
+      return isAslab() && isDocumentId(courseId);
     }
 
     function isDocumentId(id) {

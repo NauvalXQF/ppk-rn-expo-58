@@ -152,7 +152,9 @@ export function JadwalScreen() {
         </View>
       ) : null}
 
-      {isAsisten ? <PracticumCrudSection /> : null}
+      {user?.peran === 'asprak' || user?.peran === 'asisten' ? (
+        <PracticumCrudSection />
+      ) : null}
 
       {filteredSesi.length === 0 ? (
         <EmptyState
