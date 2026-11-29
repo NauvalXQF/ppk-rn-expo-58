@@ -135,8 +135,15 @@ export default function KelolaLabScreen() {
 
   const selectedCourse =
     availableCourses.find((c) => c.id === selectedCourseId) ?? availableCourses[0];
+  if (!selectedCourse) {
+    return (
+      <ScreenContainer variant="gradient" hasTabBar={true}>
+        <InfoBanner message="Belum ada mata kuliah yang dapat Anda kelola." />
+      </ScreenContainer>
+    );
+  }
   const activeLabs = laboratories.filter(
-    (l: Laboratory) => l.aktif && (!l.courseId || l.courseId === selectedCourse.id),
+    (l: Laboratory) => l.aktif && l.courseId === selectedCourse.id,
   );
   const currentLab =
     activeLabs.find((l: Laboratory) => l.id === selectedLabId) ?? activeLabs[0];
@@ -391,7 +398,7 @@ export default function KelolaLabScreen() {
           actor={pengguna}
           laboratories={laboratories}
           initialLabId={editingLabId}
-          courseId={selectedCourse.id}
+          initialCourseId={selectedCourse.id}
           courseNama={selectedCourse.nama}
           writable={true}
           onClose={() => setSingleLabModalVisible(false)}
