@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Modal, Platform, Pressable, Share, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useApp } from '@/store/app-context';
 import { getPraktikanClassIds } from '@/store/selectors';
@@ -78,19 +78,6 @@ export default function ProfilRoute() {
         })()
       : null;
 
-  const handleCopyUid = async () => {
-    try {
-      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
-        await navigator.clipboard.writeText(user.id);
-        setProfileFeedback('UID disalin ke clipboard.');
-        return;
-      }
-      await Share.share({ message: user.id });
-    } catch {
-      setProfileFeedback(`UID Anda: ${user.id}`);
-    }
-  };
-
   const handleOpenEdit = () => {
     setEditNama(user.nama);
     setEditError(null);
@@ -163,17 +150,7 @@ export default function ProfilRoute() {
         {!isStaff ? (
           <InfoRow label="Kelas Aktif" value={kelasLabel ?? '-'} />
         ) : null}
-        <InfoRow label="Peran" value={roleDisplayLabel} />
-        <TouchableOpacity
-          activeOpacity={0.7}
-          onPress={() => void handleCopyUid()}
-          style={styles.infoRow}
-        >
-          <Text style={styles.infoLabel}>UID (Ketuk untuk salin)</Text>
-          <Text style={styles.infoValue} numberOfLines={1}>
-            {user.id}
-          </Text>
-        </TouchableOpacity>
+        <InfoRow label="Peran" value={roleDisplayLabel} last />
       </AppCard>
 
       {profileFeedback ? <InfoBanner tone="success" message={profileFeedback} /> : null}
