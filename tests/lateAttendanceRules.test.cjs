@@ -292,6 +292,37 @@ test('scoped Firestore writes against the local emulator', {
     await denied(updateDoc(doc(student, 'classes', classId), { nama: 'Tidak boleh' }));
   });
 
+  await t.test('new laboratory and class commit together only with a configured active course', async () => {
+    const course = namespace + '-provisioned-course';
+    const labId = namespace + '-provisioned-lab';
+    const courseRef = doc(admin, 'courses', course);
+    const newLab = { ...lab, id: labId, courseId: course };
+    const newClass = { ...kelas, id: labId, labId, praktikumId: course };
+    const createPair = (db) => {
+      const writes = writeBatch(db);
+      writes.set(doc(db, 'laboratories', labId), { ...newLab, ...timestamps() });
+      writes.set(doc(db, 'classes', labId), { ...newClass, ...timestamps() });
+      return writes.commit();
+    };
+    const assertAbsent = async () => {
+      assert.equal((await getDocFromServer(doc(admin, 'laboratories', labId))).exists(), false);
+      assert.equal((await getDocFromServer(doc(admin, 'classes', labId))).exists(), false);
+    };
+    await denied(createPair(aslab));
+    await assertAbsent();
+    await setDoc(courseRef, { kode: 'TEST', nama: 'Mata Kuliah Uji', aktif: false });
+    await denied(createPair(aslab));
+    await assertAbsent();
+    await updateDoc(courseRef, { aktif: true });
+    await denied(createPair(asprak));
+    await denied(createPair(student));
+    await denied(createPair(anonymous));
+    await assertAbsent();
+    await createPair(aslab);
+    assert.equal((await getDocFromServer(doc(admin, 'laboratories', labId))).data().courseId, course);
+    assert.equal((await getDocFromServer(doc(admin, 'classes', labId))).data().praktikumId, course);
+  });
+
   await t.test('assignments use matching lab, class, course and deterministic ID', async () => {
     await setDoc(doc(aslab, 'labAssignments', assignmentId), assignment);
     await updateDoc(doc(aslab, 'labAssignments', assignmentId), { active: false });

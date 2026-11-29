@@ -41,6 +41,11 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/courses/$(courseId));
     }
 
+    function activeCourse(courseId) {
+      return isDocumentId(courseId)
+        && getAfter(/databases/$(database)/documents/courses/$(courseId)).data.get('aktif', false) == true;
+    }
+
     function classAfter(classId) {
       return getAfter(/databases/$(database)/documents/classes/$(classId)).data;
     }
@@ -192,7 +197,7 @@ service cloud.firestore {
 
       allow create: if isAslab()
         && managesCourse(request.resource.data.get('courseId', null))
-        && validCourse(request.resource.data.courseId)
+        && activeCourse(request.resource.data.courseId)
         && consistentClass(request.resource.data.courseId)
         && request.resource.data.nama is string
         && request.resource.data.nama.size() > 0

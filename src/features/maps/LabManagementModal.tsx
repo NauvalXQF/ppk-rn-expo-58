@@ -13,6 +13,7 @@ import {
   DEFAULT_LATE_FINE_AMOUNT,
   validCoordinates,
   validRadius,
+  type LaboratoryCourse,
 } from '@/services/maps/laboratories';
 import type { Laboratory, LaboratoryCoordinates } from '@/types/laboratory';
 import { LabPickerMap, LabPreview } from './LaboratoryMap';
@@ -61,16 +62,16 @@ function draftForLab(lab?: Laboratory): Draft {
 }
 
 export function LabManagementModal({
-  visible, actor, laboratories, location, writable, initialLabId, initialCourseId, courseNama, onClose,
+  visible, actor, laboratories, courses, location, writable, initialLabId, initialCourseId, onClose,
 }: {
   visible: boolean;
   actor: ProfilPengguna;
   laboratories: readonly Laboratory[];
+  courses: readonly LaboratoryCourse[];
   location?: LaboratoryCoordinates;
   writable: boolean;
   initialLabId?: string | null;
   initialCourseId?: string;
-  courseNama?: string;
   onClose: () => void;
 }) {
   const [editor, setEditor] = useState<{ id?: string; draft: Draft } | undefined>(() => {
@@ -142,8 +143,10 @@ export function LabManagementModal({
   if (!visible || actor.role !== 'aslab') return null;
   const draft = editor?.draft;
   const currentLab = laboratories.find((lab) => lab.id === editor?.id);
-  const managedCourses = actor.managedCourseIds ?? [];
-  const courseId = selectedCourseId || (managedCourses.length === 1 ? managedCourses[0] : undefined);
+  const activeCourses = courses.filter((course) => course.aktif);
+  const selectedCourse = activeCourses.find((course) => course.id === selectedCourseId)
+    ?? (activeCourses.length === 1 ? activeCourses[0] : undefined);
+  const linkedCourse = currentLab && courses.find((course) => course.id === currentLab.courseId);
   const latitude = decimal(draft?.latitude ?? '');
   const longitude = decimal(draft?.longitude ?? '');
   const radiusMeters = decimal(draft?.radiusMeters ?? '');
@@ -210,7 +213,7 @@ export function LabManagementModal({
       {success ? <InfoBanner tone="success" message={success} /> : null}
       {!draft ? (
         <>
-          <AppButton label="Tambah laboratorium" onPress={() => edit()} disabled={!writable || busy} />
+          <AppButton label="Tambah laboratorium" onPress={() => edit()} disabled={!writable || busy || activeCourses.length === 0} />
           {!laboratories.length ? <Text style={styles.text}>Belum ada data laboratorium dari Firestore.</Text> : null}
           {laboratories.map((lab) => (
             <View key={lab.id} style={styles.row}>
@@ -290,21 +293,26 @@ export function LabManagementModal({
           {validCoordinates(latitude, longitude) && validRadius(radiusMeters) ? (
             <LabPreview point={{ latitude, longitude }} radius={radiusMeters} />
           ) : null}
-          {!editor.id && managedCourses.length > 1 ? (
+          {editor.id && !linkedCourse ? (
+            <InfoBanner tone="warning" message="Mata kuliah lab belum ditetapkan atau belum terverifikasi. Minta pengelola memeriksa relasinya sebelum mengubah lab." />
+          ) : !editor.id && activeCourses.length === 0 ? (
+            <InfoBanner tone="warning" message="Belum ada mata kuliah aktif di katalog Firestore." />
+          ) : null}
+          {!editor.id && activeCourses.length > 1 ? (
             <View>
               <Text style={styles.label}>Mata kuliah</Text>
-              {managedCourses.map((id) => (
-                <AppButton key={id} label={id} variant={id === courseId ? 'primary' : 'secondary'}
-                  size="sm" disabled={busy} onPress={() => setSelectedCourseId(id)} />
+              {activeCourses.map((course) => (
+                <AppButton key={course.id} label={`${course.kode} · ${course.nama}`} variant={course.id === selectedCourse?.id ? 'primary' : 'secondary'}
+                  size="sm" disabled={busy} onPress={() => setSelectedCourseId(course.id)} />
               ))}
             </View>
           ) : null}
           <AppButton
             label="Simpan laboratorium"
-            disabled={busy || !writable || Boolean(editor.id && !currentLab)
-              || (!editor.id && managedCourses.length > 1 && !courseId)}
+            disabled={busy || !writable || (editor.id ? !linkedCourse : !selectedCourse)}
             loading={busy && !confirmArchive}
             onPress={() => {
+              if (editor.id ? !linkedCourse : !selectedCourse) return;
               const parsedGrace = decimal(draft.gracePeriodMinutes);
               const parsedFine = decimal(draft.lateFineAmount);
               void write(() => saveLaboratory(actor, {
@@ -312,14 +320,11 @@ export function LabManagementModal({
                 radiusMeters, kapasitas: decimal(draft.kapasitas),
                 gracePeriodMinutes: Number.isFinite(parsedGrace) ? parsedGrace : DEFAULT_GRACE_PERIOD_MINUTES,
                 lateFineAmount: Number.isFinite(parsedFine) ? parsedFine : DEFAULT_LATE_FINE_AMOUNT,
-                ...(!editor.id && courseId ? {
-                  courseId,
-                  ...(courseId === initialCourseId ? { courseNama } : {}),
-                } : {}),
+                ...(!editor.id && selectedCourse ? { courseId: selectedCourse.id } : {}),
               }, editor.id), 'Laboratorium berhasil disimpan.');
             }}
           />
-          {currentLab?.aktif ? (
+          {currentLab?.aktif && linkedCourse ? (
             confirmArchive ? (
               <View style={styles.confirmation}>
                 <Text style={styles.text}>Arsipkan {currentLab.nama}? Penandanya akan hilang dari peta.</Text>

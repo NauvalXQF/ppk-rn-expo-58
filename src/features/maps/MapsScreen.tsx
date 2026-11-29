@@ -8,7 +8,6 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Platform, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LabActivitySheet } from './LabActivitySheet';
-import { LabManagementModal } from './LabManagementModal';
 import LaboratoryMap from './LaboratoryMap';
 import { MapAttribution } from './MapFrame';
 import type { LaboratoryMapHandle } from './mapTypes';
@@ -34,7 +33,6 @@ export function MapsScreen({ actor }: { actor: ProfilPengguna }) {
   const { state: location, retry: retryLocation } = useUserLocation(focused);
   const point = focused && location.status === 'located' ? location.point : undefined;
   const [selectedId, setSelectedId] = useState<string>();
-  const [managementVisible, setManagementVisible] = useState(false);
   const [settingsError, setSettingsError] = useState(false);
   const map = useRef<LaboratoryMapHandle>(null);
 
@@ -61,8 +59,8 @@ export function MapsScreen({ actor }: { actor: ProfilPengguna }) {
     ? ongoing : undefined;
 
   const selectLab = useCallback((id: string) => {
-    if (focused && !managementVisible && active.some((lab) => lab.id === id)) setSelectedId(id);
-  }, [active, focused, managementVisible]);
+    if (focused && active.some((lab) => lab.id === id)) setSelectedId(id);
+  }, [active, focused]);
 
   function openSettings() {
     setSettingsError(false);
@@ -147,13 +145,13 @@ export function MapsScreen({ actor }: { actor: ProfilPengguna }) {
           <View style={styles.actions}>
             {canManageLab ? (
               <AppButton label="Kelola lab" variant="secondary"
-                onPress={() => { setSelectedId(undefined); setManagementVisible(true); }} />
+                onPress={() => { setSelectedId(undefined); router.push('/kelola-lab'); }} />
             ) : null}
             {point ? <AppButton label="Pusatkan ke saya" onPress={() => map.current?.recenter(point)} /> : null}
           </View>
         </View>
       </View>
-      {selectedLab && !managementVisible ? (
+      {selectedLab ? (
         <LabActivitySheet
           lab={selectedLab}
           activity={selectedActivity}
@@ -170,16 +168,6 @@ export function MapsScreen({ actor }: { actor: ProfilPengguna }) {
             const href = `/presensi/${encodeURIComponent(attendance.id)}`;
             router.push(href as Href);
           } : undefined}
-        />
-      ) : null}
-      {canManageLab ? (
-        <LabManagementModal
-          visible={managementVisible}
-          actor={actor}
-          laboratories={remoteLabs}
-          location={point}
-          writable={focused && laboratories.snapshot?.fromCache === false}
-          onClose={() => setManagementVisible(false)}
         />
       ) : null}
     </SafeAreaView>

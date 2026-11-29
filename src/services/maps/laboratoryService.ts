@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDocFromServer,
   getDocs,
   onSnapshot,
   query,
@@ -13,7 +14,7 @@ import {
 import { getFirebaseDb } from '@/config/firebase';
 import type { ProfilPengguna } from '@/services/authService';
 import type { Laboratory, LaboratoryInput } from '@/types/laboratory';
-import { readLaboratory, validateLaboratory } from './laboratories';
+import { isCourseId, readLaboratory, readLaboratoryCourse, validateLaboratory } from './laboratories';
 
 export interface LaboratorySnapshot {
   laboratories: Laboratory[];
@@ -137,11 +138,7 @@ export async function saveLaboratory(
   };
   if (input.gracePeriodMinutes !== undefined) fields.gracePeriodMinutes = input.gracePeriodMinutes;
   if (input.lateFineAmount !== undefined) fields.lateFineAmount = input.lateFineAmount;
-  const courseId = input.courseId ??
-    (!laboratoryId && actor.managedCourseIds?.length === 1 ? actor.managedCourseIds[0] : undefined);
-  if (courseId) fields.courseId = courseId;
-  if (input.courseNama) fields.courseNama = input.courseNama;
-  if (actor.role === 'aslab') fields.updatedBy = actor.uid;
+  fields.updatedBy = actor.uid;
 
   const db = getFirebaseDb();
   const labs = collection(db, 'laboratories');
@@ -157,14 +154,22 @@ export async function saveLaboratory(
     });
     return;
   }
-  if (!courseId) {
-    throw new Error('Pilih mata kuliah melalui dashboard Aslab untuk membuat laboratorium.');
+  const courseId = input.courseId;
+  if (!courseId || !isCourseId(courseId)) {
+    throw new Error('Pilih mata kuliah aktif di Kelola Lab untuk membuat laboratorium.');
+  }
+  const courseSnapshot = await getDocFromServer(doc(db, 'courses', courseId));
+  const course = readLaboratoryCourse(courseId, courseSnapshot.data());
+  if (!course?.aktif) {
+    throw new Error('Mata kuliah belum tersedia atau nonaktif. Hubungi pengelola untuk memeriksa katalog.');
   }
   const reference = doc(labs);
   const audit = { createdAt: serverTimestamp(), updatedAt: serverTimestamp() };
   const batch = writeBatch(db);
   batch.set(reference, {
     ...fields,
+    courseId,
+    courseNama: course.nama,
     id: reference.id,
     aktif: true,
     createdBy: actor.uid,
