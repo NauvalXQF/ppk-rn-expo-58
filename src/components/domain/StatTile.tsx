@@ -38,7 +38,7 @@ export function StatTile({ icon, label, value, subInfo, style }: StatTileProps) 
 
 const styles = StyleSheet.create({
   tile: {
-    flex: 1,
+    flexShrink: 1,
     gap: 8,
     paddingVertical: 14,
     paddingHorizontal: 16,

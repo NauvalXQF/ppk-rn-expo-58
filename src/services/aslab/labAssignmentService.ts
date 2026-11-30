@@ -457,7 +457,7 @@ export async function transferPraktikan(
   actor: ProfilPengguna,
   fromLabId: string,
   toLabId: string,
-  member: { uid: string; nim: string; nama: string; email?: string },
+  member: { id?: string; classId?: string; uid: string; nim: string; nama: string; email?: string },
   options?: { courseId: string; provisionUsers?: ProvisionUsersFn },
 ): Promise<void> {
   if (actor.role !== 'aslab') {
@@ -489,7 +489,10 @@ export async function transferPraktikan(
   }
 
   const db = getFirebaseDb();
-  const oldRef = doc(db, 'classMembers', `${fromLabId}_${uid}`);
+  const oldDocId =
+    member.id ||
+    (member.classId ? `${member.classId}_${uid}` : `${fromLabId}_${uid}`);
+  const oldRef = doc(db, 'classMembers', oldDocId);
   const newRef = doc(db, 'classMembers', `${toLabId}_${uid}`);
   await runTransaction(db, async (tx) => {
     const existingDest = await tx.get(newRef);
@@ -591,13 +594,27 @@ export async function transferAsprak(
 
 export async function fetchLabMembers(labId: string): Promise<ClassMember[]> {
   const db = getFirebaseDb();
+  const classSnap = await getDocs(
+    query(collection(db, 'classes'), where('labId', '==', labId)),
+  );
+  const classIds = Array.from(
+    new Set([labId, ...classSnap.docs.map((d) => d.id)]),
+  ).slice(0, 10);
+
   const q = query(
     collection(db, 'classMembers'),
-    where('classId', '==', labId),
+    where('classId', 'in', classIds),
     where('active', '==', true),
   );
   const snap = await getDocs(q);
-  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as ClassMember) }));
+  const byUid = new Map<string, ClassMember>();
+  for (const d of snap.docs) {
+    const item = { id: d.id, ...(d.data() as ClassMember) };
+    if (!byUid.has(item.uid)) {
+      byUid.set(item.uid, item);
+    }
+  }
+  return Array.from(byUid.values());
 }
 
 export async function fetchLabAspraks(labId: string): Promise<LabAssignment[]> {
@@ -608,7 +625,14 @@ export async function fetchLabAspraks(labId: string): Promise<LabAssignment[]> {
     where('active', '==', true),
   );
   const snap = await getDocs(q);
-  return snap.docs.map((d) => d.data() as LabAssignment);
+  const byUid = new Map<string, LabAssignment>();
+  for (const d of snap.docs) {
+    const item = { ...(d.data() as LabAssignment), id: d.id };
+    if (!byUid.has(item.uid) || d.id === `${labId}_${item.uid}`) {
+      byUid.set(item.uid, item);
+    }
+  }
+  return Array.from(byUid.values());
 }
 
 export interface AvailableAsprak {

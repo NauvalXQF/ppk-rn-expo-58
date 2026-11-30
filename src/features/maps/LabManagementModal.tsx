@@ -1,12 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import * as Location from 'expo-location';
-import { Keyboard, StyleSheet, Text, View } from 'react-native';
 import { AppButton } from '@/components/ui/AppButton';
 import { FormField } from '@/components/ui/FormField';
 import { InfoBanner } from '@/components/ui/InfoBanner';
 import { Colors, FontSize, Radius, Spacing } from '@/constants/theme';
 import type { ProfilPengguna } from '@/services/authService';
-import { archiveLaboratory, saveLaboratory } from '@/services/maps/laboratoryService';
 import {
   DEFAULT_GRACE_PERIOD_MINUTES,
   DEFAULT_LAB_RADIUS,
@@ -15,20 +11,24 @@ import {
   validRadius,
   type LaboratoryCourse,
 } from '@/services/maps/laboratories';
+import { archiveLaboratory, saveLaboratory } from '@/services/maps/laboratoryService';
 import type { Laboratory, LaboratoryCoordinates } from '@/types/laboratory';
+import * as Location from 'expo-location';
+import { useEffect, useRef, useState } from 'react';
+import { Keyboard, StyleSheet, Text, View } from 'react-native';
 import { LabPickerMap, LabPreview } from './LaboratoryMap';
 import { MapSheet } from './MapSheet';
 
 const fields = [
-  ['nama', 'Nama laboratorium'],
-  ['kode', 'Kode singkat'],
-  ['gedung', 'Gedung dan lantai'],
-  ['kapasitas', 'Kapasitas (orang)'],
-  ['latitude', 'Latitude'],
-  ['longitude', 'Longitude'],
-  ['radiusMeters', 'Radius (meter)'],
-  ['gracePeriodMinutes', 'Toleransi keterlambatan (menit)'],
-  ['lateFineAmount', 'Nominal denda keterlambatan (Rp)'],
+  ['nama', 'Nama laboratorium', 'Contoh: Lab Komputer 1', true],
+  ['kode', 'Kode singkat', 'Contoh: LAB-1', true],
+  ['gedung', 'Gedung dan lantai', 'Contoh: Gedung E Lantai 2', true],
+  ['kapasitas', 'Kapasitas (orang)', 'Contoh: 40', true],
+  ['latitude', 'Latitude', 'Contoh: -7.0518', true],
+  ['longitude', 'Longitude', 'Contoh: 110.4392', true],
+  ['radiusMeters', 'Radius (meter)', 'Contoh: 30', true],
+  ['gracePeriodMinutes', 'Toleransi keterlambatan (menit)', 'Contoh: 15', true],
+  ['lateFineAmount', 'Nominal denda keterlambatan (Rp)', 'Contoh: 10000', true],
 ] as const;
 
 type Draft = Record<(typeof fields)[number][0], string>;
@@ -48,16 +48,16 @@ function decimal(value: string): number {
 function draftForLab(lab?: Laboratory): Draft {
   return lab
     ? {
-        nama: lab.nama,
-        kode: lab.kode,
-        gedung: lab.gedung,
-        kapasitas: String(lab.kapasitas),
-        latitude: String(lab.latitude),
-        longitude: String(lab.longitude),
-        radiusMeters: String(lab.radiusMeters),
-        gracePeriodMinutes: String(lab.gracePeriodMinutes ?? DEFAULT_GRACE_PERIOD_MINUTES),
-        lateFineAmount: String(lab.lateFineAmount ?? DEFAULT_LATE_FINE_AMOUNT),
-      }
+      nama: lab.nama,
+      kode: lab.kode,
+      gedung: lab.gedung,
+      kapasitas: String(lab.kapasitas),
+      latitude: String(lab.latitude),
+      longitude: String(lab.longitude),
+      radiusMeters: String(lab.radiusMeters),
+      gracePeriodMinutes: String(lab.gracePeriodMinutes ?? DEFAULT_GRACE_PERIOD_MINUTES),
+      lateFineAmount: String(lab.lateFineAmount ?? DEFAULT_LATE_FINE_AMOUNT),
+    }
     : blank;
 }
 
@@ -234,10 +234,12 @@ export function LabManagementModal({
       ) : (
         <>
           <Text accessibilityRole="header" style={styles.label}>{editor.id ? 'Edit laboratorium' : 'Laboratorium baru'}</Text>
-          {fields.map(([key, label]) => (
+          {fields.map(([key, label, placeholder, required]) => (
             <FormField
               key={key}
               label={label}
+              required={required}
+              placeholder={placeholder}
               accessibilityLabel={label}
               value={draft[key]}
               editable={!busy}

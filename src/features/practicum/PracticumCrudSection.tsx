@@ -1027,13 +1027,15 @@ export function PracticumCrudSection() {
                     {renderKelasSelector(activeKelasSesi, setKelasSesi, Boolean(editSesiId))}
                     <FormField
                       label="Topik Sesi"
-                      placeholder="Mis. Animasi & Gesture"
+                      required
+                      placeholder="Contoh: Animasi & Gesture"
                       value={topikSesi}
                       onChangeText={setTopikSesi}
                     />
                     <FormField
                       label="Tanggal (YYYY-MM-DD)"
-                      placeholder="2026-11-25"
+                      required
+                      placeholder="Contoh: 2026-11-25"
                       value={tanggalSesi}
                       onChangeText={setTanggalSesi}
                       rightAccessory={
@@ -1074,7 +1076,8 @@ export function PracticumCrudSection() {
                       <View style={styles.col}>
                         <FormField
                           label="Jam Mulai"
-                          placeholder="10:00"
+                          required
+                          placeholder="Contoh: 10:00"
                           value={mulaiSesi}
                           onChangeText={setMulaiSesi}
                         />
@@ -1082,7 +1085,8 @@ export function PracticumCrudSection() {
                       <View style={styles.col}>
                         <FormField
                           label="Jam Selesai"
-                          placeholder="12:00"
+                          required
+                          placeholder="Contoh: 12:00"
                           value={selesaiSesi}
                           onChangeText={setSelesaiSesi}
                         />
@@ -1116,13 +1120,15 @@ export function PracticumCrudSection() {
                     {renderKelasSelector(activeKelasJadwal, setKelasJadwal, Boolean(editJadwalId))}
                     <FormField
                       label="Informasi / Topik Jadwal"
-                      placeholder="Mis. Praktikum Reguler PPK"
+                      required
+                      placeholder="Contoh: Praktikum Reguler PPK"
                       value={topikJadwal}
                       onChangeText={setTopikJadwal}
                     />
                     <FormField
                       label="Hari"
-                      placeholder="Rabu"
+                      required
+                      placeholder="Contoh: Rabu"
                       value={hariJadwal}
                       onChangeText={setHariJadwal}
                     />
@@ -1140,7 +1146,8 @@ export function PracticumCrudSection() {
                       <View style={styles.col}>
                         <FormField
                           label="Jam Mulai"
-                          placeholder="10:00"
+                          required
+                          placeholder="Contoh: 10:00"
                           value={mulaiJadwal}
                           onChangeText={setMulaiJadwal}
                         />
@@ -1148,7 +1155,8 @@ export function PracticumCrudSection() {
                       <View style={styles.col}>
                         <FormField
                           label="Jam Selesai"
-                          placeholder="12:00"
+                          required
+                          placeholder="Contoh: 12:00"
                           value={selesaiJadwal}
                           onChangeText={setSelesaiJadwal}
                         />
@@ -1180,7 +1188,8 @@ export function PracticumCrudSection() {
                   <View style={styles.section}>
                     <FormField
                       label="Nama Kelas"
-                      placeholder="Mis. PPK D"
+                      required
+                      placeholder="Contoh: PPK D"
                       value={namaKelas}
                       onChangeText={setNamaKelas}
                     />
@@ -1272,7 +1281,8 @@ export function PracticumCrudSection() {
 
                     <FormField
                       label="Nama Praktikan"
-                      placeholder="Mis. Andi Wijaya"
+                      required
+                      placeholder="Contoh: Andi Wijaya"
                       value={namaPeserta}
                       onChangeText={setNamaPeserta}
                     />
