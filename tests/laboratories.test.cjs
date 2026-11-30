@@ -13,7 +13,7 @@ function loadMapsSource(name, runtimeModules = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   const module = { exports: {} };
-  const requireSource = (id) => runtimeModules[id] ?? require(id);
+  const requireSource = (id) => runtimeModules[id] ?? (id === '@/services/scheduleApi' ? {} : require(id));
   runInThisContext(`(function(module, exports, require, __DEV__) { ${code}\n })`, { filename: file })(
     module, module.exports, requireSource, false,
   );
@@ -642,6 +642,43 @@ test('the Firestore activity adapter excludes archived, cancelled, and malformed
   }
 });
 
+test('Maps uses catalog class names and the verified legacy session for an assigned lab', async () => {
+  const listeners = new Map();
+  const latest = {};
+  const { subscribeLabActivity } = loadMapsSource('services/maps/labActivityService', {
+    'firebase/firestore': {
+      collection: (_db, name) => name,
+      doc: (name, id) => `${name}/${id}`,
+      query: (name) => name,
+      where: () => null,
+      onSnapshot: (name, _options, callback) => { listeners.set(name, callback); return () => listeners.delete(name); },
+      Timestamp: class {},
+    },
+    '@/config/firebase': { getFirebaseDb: () => ({}) },
+    '@/services/practicumService': { toStatusSesi: () => 'dijadwalkan' },
+    '@/services/scheduleApi': { postSchedule: async () => ({
+      classes: [{ id: 'kelas-a', nama: 'PPK A' }], legacySessions: ['ses-legacy'], legacySessionLabs: { 'ses-legacy': 'lab-a' },
+    }) },
+    './labActivity': labActivity,
+  });
+  const stop = subscribeLabActivity('lab-a', {
+    onSessions: ({ items }) => { latest.sessions = items; },
+    onClasses: ({ items }) => { latest.classes = items; },
+    onSchedules: () => {}, onError: (error) => { throw error; },
+  }, 'labId', 'asprak');
+  await new Promise(setImmediate);
+  assert.equal(listeners.has('classes/lab-a'), false);
+  assert.equal(latest.classes[0].name, 'PPK A');
+  const emitLegacy = listeners.get('sessions/ses-legacy');
+  assert.equal(typeof emitLegacy, 'function');
+  listeners.get('sessions')({ docs: [], metadata: { fromCache: false } });
+  emitLegacy({ id: 'ses-legacy', data: () => ({ classId: 'kelas-a', scheduleId: 'jadwal-a', status: 'closed',
+    startAt: '2026-11-30T10:00:00', endAt: '2026-11-30T11:00:00' }) });
+  assert.equal(latest.sessions[0].scheduleId, 'jadwal-a');
+  stop();
+  assert.equal(listeners.size, 0);
+});
+
 test('membership requires a server-confirmed active document for the current UID', () => {
   let emit;
   let stopped = false;
@@ -762,18 +799,14 @@ test('lab CRUD persists the master schema and waits for acknowledgements or erro
     payload: { ...lab, courseId: 'course-a', courseNama: 'Mata Kuliah A', id: 'generated-id', updatedBy: actor.uid,
       updatedAt: 'server-time', createdBy: actor.uid, createdAt: 'server-time' },
   });
-  assert.deepEqual(writes[1], {
-    method: 'create', ref: { collection: 'classes', id: 'generated-id' },
-    payload: { id: 'generated-id', nama: 'Lab A', praktikumId: 'course-a', labId: 'generated-id',
-      aktif: true, createdAt: 'server-time', updatedAt: 'server-time' },
-  });
+  assert.equal(writes.length, 1);
   pending[0].resolve();
   await creating;
   assert.equal(confirmed, true);
 
   const updated = { ...lab, latitude: -7.06, longitude: 110.45, radiusMeters: 50 };
   const updating = saveLaboratory(actor, updated, lab.id);
-  assert.deepEqual(writes[2], {
+  assert.deepEqual(writes[1], {
     method: 'update', ref: { collection: 'laboratories', id: lab.id },
     payload: {
       nama: lab.nama, kode: lab.kode, gedung: lab.gedung, kapasitas: lab.kapasitas,
@@ -784,7 +817,7 @@ test('lab CRUD persists the master schema and waits for acknowledgements or erro
   await assert.rejects(updating, { code: 'unavailable' });
 
   const archiving = archiveLaboratory(actor, lab.id);
-  assert.deepEqual(writes[3], {
+  assert.deepEqual(writes[2], {
     method: 'update', ref: { collection: 'laboratories', id: lab.id },
     payload: { aktif: false, updatedAt: 'server-time', updatedBy: actor.uid },
   });

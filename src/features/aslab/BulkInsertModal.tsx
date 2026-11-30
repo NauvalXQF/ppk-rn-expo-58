@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as DocumentPicker from 'expo-document-picker';
 import {
   Modal,
@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { AppButton } from '@/components/ui/AppButton';
 import { AppIcon } from '@/components/ui/AppIcon';
+import { FilterChip } from '@/components/ui/FilterChip';
 import { InfoBanner } from '@/components/ui/InfoBanner';
 import {
   Colors,
@@ -40,6 +41,8 @@ import {
   commitBulkAsprak,
   commitBulkLaboratorium,
   commitBulkPraktikan,
+  fetchActiveClasses,
+  matchesPraktikanImportTarget,
 } from '@/services/aslab/labAssignmentService';
 import { BulkPreviewScrollList } from './BulkPreviewScrollList';
 
@@ -99,6 +102,24 @@ export function BulkInsertModal({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [pickedFileName, setPickedFileName] = useState<string | null>(null);
+  const [classes, setClasses] = useState<Awaited<ReturnType<typeof fetchActiveClasses>>>([]);
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const targetClass = classes.find((item) => item.id === selectedClassId && item.courseId === courseId);
+  const [previewTarget, setPreviewTarget] = useState<{ courseId: string; labId: string; classId: string; label: string }>();
+
+  useEffect(() => {
+    if (!visible || type !== 'praktikan') return;
+    let active = true;
+    void fetchActiveClasses(courseId).then((result) => {
+      if (!active) return;
+      setClasses(result);
+      setSelectedClassId(result.find((item) => item.legacyLabId === targetLabId && targetLabId)?.id
+        ?? (result.length === 1 ? result[0].id : ''));
+    }).catch(() => {
+      if (active) setSaveError('Daftar kelas belum dapat dimuat.');
+    });
+    return () => { active = false; };
+  }, [visible, type, courseId, targetLabId]);
 
   const title =
     type === 'laboratorium'
@@ -110,7 +131,7 @@ export function BulkInsertModal({
   const subtitle =
     type === 'laboratorium'
       ? `Target: ${courseNama} · ${courseId}`
-      : `Target: ${targetLabNama || 'Laboratorium'} · ${courseNama}`;
+      : `Target: ${targetClass?.nama ?? targetLabNama ?? 'Laboratorium'} · ${courseNama}`;
 
   const columnFormatHint =
     type === 'laboratorium'
@@ -190,12 +211,18 @@ export function BulkInsertModal({
       setLabRows(parsed);
       setStep('preview');
     } else if (type === 'praktikan') {
+      if (!targetLabId || !targetClass) {
+        setSaveError('Laboratorium dan kelas tujuan wajib dipilih.');
+        return;
+      }
       const parsed = parseBulkPraktikanCsv(csvInput);
       if (parsed.length === 0) {
         setSaveError('Format CSV tidak valid atau baris kosong.');
         return;
       }
       setPraktikanRows(parsed);
+      setPreviewTarget({ courseId, labId: targetLabId, classId: targetClass.id,
+        label: `${targetClass.nama} · ${targetLabNama ?? targetLabId}` });
       setStep('preview');
     } else {
       const parsed = parseBulkAsprakCsv(csvInput);
@@ -294,15 +321,19 @@ export function BulkInsertModal({
         errors = result.errors;
         successMsg = `${successCount} laboratorium berhasil dibuat di bawah mata kuliah ${courseNama}.`;
       } else if (type === 'praktikan') {
-        if (!targetLabId) throw new Error('Laboratorium tujuan belum dipilih.');
-        const result = await commitBulkPraktikan(actor, targetLabId, praktikanRows, {
-          courseId,
+        if (!previewTarget || !matchesPraktikanImportTarget(previewTarget, courseId, targetLabId, targetClass?.id)) {
+          setStep('upload');
+          throw new Error('Tujuan impor berubah. Buat pratinjau ulang sebelum menyimpan.');
+        }
+        const result = await commitBulkPraktikan(actor, previewTarget.labId, praktikanRows, {
+          courseId: previewTarget.courseId,
+          classId: previewTarget.classId,
         });
         const committed = new Set(result.committedRowIds);
         if (result.errors.length) setPraktikanRows((rows) => rows.filter((row) => !committed.has(row.id)));
         successCount = result.successCount;
         errors = result.errors;
-        successMsg = `${successCount} praktikan berhasil didaftarkan ke laboratorium.`;
+        successMsg = `${successCount} praktikan berhasil didaftarkan ke ${previewTarget.label}.`;
       } else {
         if (!targetLabId) throw new Error('Laboratorium tujuan belum dipilih.');
         const result = await commitBulkAsprak(actor, targetLabId, courseId, asprakRows);
@@ -340,7 +371,7 @@ export function BulkInsertModal({
             <View style={styles.headerTitleRow}>
               <View style={styles.headerTextCol}>
                 <Text style={styles.headerTitle}>{title}</Text>
-                <Text style={styles.headerSub}>{subtitle}</Text>
+                <Text style={styles.headerSub}>{step === 'preview' && type === 'praktikan' ? previewTarget?.label : subtitle}</Text>
               </View>
               <TouchableOpacity onPress={handleClose} hitSlop={12} style={styles.closeBtn}>
                 <AppIcon name="x" size={20} color={Colors.textMuted} />
@@ -355,6 +386,15 @@ export function BulkInsertModal({
                   tone="warning"
                   message="Belum ada laboratorium aktif untuk dipilih. Tambahkan atau pilih laboratorium terlebih dahulu."
                 />
+              ) : null}
+              {type === 'praktikan' && targetLabId ? (
+                <View>
+                  <Text>Pilih kelas tujuan</Text>
+                  {classes.filter((item) => item.courseId === courseId).map((item) => (
+                    <FilterChip key={item.id} label={item.nama} active={targetClass?.id === item.id}
+                      onPress={() => setSelectedClassId(item.id)} />
+                  ))}
+                </View>
               ) : null}
 
               {/* Dashed Dropzone Card (FigCraft Screen/Aslab/ImporCSV) */}
@@ -416,7 +456,7 @@ export function BulkInsertModal({
                 <AppButton
                   label="Proses & Pratinjau"
                   variant="primary"
-                  disabled={!csvInput.trim() || (type !== 'laboratorium' && !targetLabId)}
+                  disabled={!csvInput.trim() || (type !== 'laboratorium' && !targetLabId) || (type === 'praktikan' && !targetClass)}
                   onPress={handleParseCsv}
                   style={styles.primaryActionBtn}
                 />

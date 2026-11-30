@@ -34,7 +34,13 @@ interface ManageAsprakModalProps {
   onSuccess: (message: string) => void;
 }
 
-export function ManageAsprakModal({
+export function ManageAsprakModal(props: ManageAsprakModalProps) {
+  return props.visible && props.labId
+    ? <ManageAsprakLab key={props.labId} {...props} />
+    : null;
+}
+
+function ManageAsprakLab({
   visible,
   actor,
   labId,
@@ -46,7 +52,7 @@ export function ManageAsprakModal({
   const [assigned, setAssigned] = useState<LabAssignment[]>([]);
   const [available, setAvailable] = useState<AvailableAsprak[]>([]);
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 

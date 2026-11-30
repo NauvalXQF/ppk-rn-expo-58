@@ -21,6 +21,7 @@ import {
 import { useApp } from '@/store/app-context';
 import { isPraktikanInClass, selectDetailSesi } from '@/store/selectors';
 import { evaluateSessionScheduleWindow, formatWaktuPresensi } from '@/utils/date';
+import { backOrReplace } from '@/utils/navigation';
 import { LocationStatusCard } from './LocationStatusCard';
 import { SessionSummaryCard } from './SessionSummaryCard';
 
@@ -95,7 +96,7 @@ export function GeoAttendanceScreen({ sesiId }: GeoAttendanceScreenProps) {
     <View style={styles.navRow}>
       <IconButton
         accessibilityLabel="Kembali"
-        onPress={() => router.back()}
+        onPress={() => backOrReplace('/(tabs)/jadwal')}
       >
         <AppIcon name="chevron-left" size={20} color={Colors.text} />
       </IconButton>
@@ -122,7 +123,7 @@ export function GeoAttendanceScreen({ sesiId }: GeoAttendanceScreenProps) {
         <AppButton
           label="Kembali ke Detail Sesi"
           variant="secondary"
-          onPress={() => router.back()}
+          onPress={() => backOrReplace('/(tabs)/jadwal')}
         />
       </ScreenContainer>
     );

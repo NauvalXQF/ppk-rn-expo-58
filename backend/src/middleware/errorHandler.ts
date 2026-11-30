@@ -23,7 +23,7 @@ const errors = {
   LAB_UNAVAILABLE: { status: 404, message: 'The laboratory is unavailable in the requested course.' },
   LAB_INACTIVE: { status: 409, message: 'The laboratory is inactive.' },
   CLASS_UNAVAILABLE: { status: 404, message: 'The class is unavailable in the requested course.' },
-  CLASS_INVALID: { status: 409, message: 'The class is inactive, archived, or linked to a different laboratory.' },
+  CLASS_INVALID: { status: 409, message: 'The class is inactive, archived, or has an invalid course reference.' },
   NOT_FOUND: { status: 404, message: 'Route not found.' },
   PAYLOAD_TOO_LARGE: { status: 413, message: 'Request body exceeds the size limit.' },
   UNSUPPORTED_BODY: { status: 415, message: 'Request body encoding is not supported.' },

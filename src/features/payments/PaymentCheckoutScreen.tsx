@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet } from 'react-native';
-import { router } from 'expo-router';
+import { backOrReplace } from '@/utils/navigation';
 import { LinearGradient } from 'expo-linear-gradient';
 import { openBrowserAsync } from 'expo-web-browser';
 import { AppButton } from '@/components/ui/AppButton';
@@ -76,7 +76,7 @@ export function PaymentCheckoutScreen({ uid, fineId }: { uid: string; fineId: st
     <ScreenContainer hasTabBar={false} scrollable={!canShowCheckout} contentStyle={canShowCheckout ? styles.full : undefined}>
       <LinearGradient colors={Gradients.detailTop} style={styles.header}>
         <IconButton accessibilityLabel={canShowCheckout ? 'Tutup checkout' : 'Kembali'}
-          onPress={canShowCheckout ? closeCheckout : () => router.back()}>
+          onPress={canShowCheckout ? closeCheckout : () => backOrReplace('/(tabs)/denda')}>
           <AppIcon name="chevron-left" />
         </IconButton>
         <AppText variant="title">Pembayaran Denda</AppText>

@@ -386,6 +386,7 @@ export default function KelolaLabScreen() {
           visible={transferModalVisible}
           actor={pengguna}
           laboratories={transferLabs}
+          courseId={transferCourse?.id}
           onClose={() => setTransferModalVisible(false)}
           onSuccess={handleSuccess}
         />

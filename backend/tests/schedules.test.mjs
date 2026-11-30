@@ -68,6 +68,10 @@ test('authenticated schedule API serializes writes and checks the entire calenda
       'laboratories/lab-c': { nama: 'Lab C', aktif: true, courseId: 'course-a' },
       'laboratories/lab-d': { nama: 'Lab D', aktif: true, courseId: 'course-a' },
       'labAssignments/class-a_asprak': { uid: 'asprak', classId: 'class-a', labId: 'class-a', courseId: 'course-a', active: true },
+      'sessions/catalog-visible': { labId: 'class-a', classId: 'class-other' },
+      'sessions/catalog-outside': { labId: 'lab-c', classId: 'class-c' },
+      'classMembers/class-other_roster-student': { classId: 'class-other', uid: 'roster-student', nama: 'Student', nim: '10', active: true },
+      'classMembers/class-c_hidden-student': { classId: 'class-c', uid: 'hidden-student', nama: 'Hidden', nim: '11', active: true },
     };
     t.after(async () => {
       try {
@@ -116,7 +120,7 @@ test('authenticated schedule API serializes writes and checks the entire calenda
 
     await expectError({}, 401, 'UNAUTHENTICATED', null);
     await expectError({}, 403, 'FORBIDDEN', 'student');
-    await expectError({ classId: 'class-b', labId: 'lab-b' }, 403, 'FORBIDDEN', 'asprak');
+    await expectError({ classId: 'class-b', labId: 'lab-b' }, 403, 'SCHEDULE_LAB_FORBIDDEN', 'asprak');
     await expectError({ classId: 'class-b', labId: 'class-a' }, 409, 'SCHEDULE_LAB_REQUIRED');
     await expectError({ labId: undefined }, 409, 'SCHEDULE_LAB_REQUIRED');
     await expectError({ hari: 'holiday' }, 400, 'INVALID_INPUT');
@@ -138,10 +142,33 @@ test('authenticated schedule API serializes writes and checks the entire calenda
     await expectError({ id: first.id, labId: 'lab-c' }, 403, 'SCHEDULE_LAB_FORBIDDEN', 'asprak');
     const assignment = db.doc('labAssignments/class-a_asprak');
     await assignment.update({ active: false });
-    await expectError({ hari: 'Selasa' }, 403, 'FORBIDDEN', 'asprak');
+    await expectError({ hari: 'Selasa' }, 403, 'SCHEDULE_LAB_FORBIDDEN', 'asprak');
     await assignment.set({ uid: 'asprak', classId: 'class-a', courseId: 'course-a', active: true });
     await expectError({ hari: 'Selasa' }, 403, 'SCHEDULE_LAB_FORBIDDEN', 'asprak');
     await assignment.set(fixtures['labAssignments/class-a_asprak']);
+    const catalog = await request({ action: 'classes' }, 'asprak', {});
+    assert.equal(catalog.status, 200);
+    assert.deepEqual(catalog.body.classes.map(({ id }) => id).sort(), ['class-a', 'class-c', 'class-d', 'class-other']);
+    assert.deepEqual(catalog.body.legacySchedules, []);
+    assert.deepEqual(catalog.body.legacySessions, []);
+    assert.deepEqual(catalog.body.members.map(({ id }) => id), ['roster-student']);
+    await expectError({ action: 'classes' }, 403, 'FORBIDDEN', 'asprak');
+    const independent = await save({ classId: 'class-other', hari: 'Jumat' }, 'asprak');
+    assert.equal(independent.labId, 'class-a');
+    assert.equal(independent.kelasId, 'class-other');
+    const legacyClassInAnotherLab = await save({ classId: 'class-c', hari: 'Sabtu' }, 'asprak');
+    assert.equal(legacyClassInAnotherLab.labId, 'class-a');
+    await expectError({ classId: 'class-d', hari: 'Sabtu' }, 409, 'SCHEDULE_CONFLICT', 'asprak');
+    await expectError({ classId: 'class-c', labId: 'lab-c', hari: 'Sabtu' }, 409, 'SCHEDULE_CLASS_CONFLICT');
+    for (const id of [independent.id, legacyClassInAnotherLab.id]) {
+      assert.equal((await request({ action: 'archive', id }, 'asprak', {})).status, 200);
+    }
+    await db.doc('classes/class-c').update({ aktif: false });
+    await expectError({ classId: 'class-c', hari: 'Sabtu' }, 409, 'CLASS_INVALID');
+    await db.doc('classes/class-c').update({ aktif: true });
+    await db.doc('laboratories/lab-c').update({ aktif: false });
+    await expectError({ labId: 'lab-c' }, 409, 'SCHEDULE_LAB_REQUIRED');
+    await db.doc('laboratories/lab-c').update({ aktif: true });
     await expectError({ classId: 'class-other' }, 409, 'SCHEDULE_CONFLICT');
     await expectError({ labId: 'lab-c', jamMulai: '09:00', jamSelesai: '11:00' }, 409, 'SCHEDULE_CLASS_CONFLICT');
     await save({ labId: 'lab-c', jamMulai: '06:00', jamSelesai: '08:00' });

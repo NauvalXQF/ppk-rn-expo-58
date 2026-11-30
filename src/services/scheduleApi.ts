@@ -1,11 +1,22 @@
 import { resolvePaymentApiOrigin } from '@/services/payments/paymentData';
-import type { Jadwal } from '@/types/models';
+import type { Jadwal, Kelas, Praktikan } from '@/types/models';
 
 type SaveSchedule = {
   action: 'save'; id?: string; classId: string; labId?: string; hari: string;
   jamMulai: string; jamSelesai: string; topik: string;
 };
 type ArchiveSchedule = { action: 'archive'; id: string };
+export type ScheduleCatalog = {
+  classes: (Kelas & { courseName?: string })[];
+  labIds: string[];
+  schedulingLabIds: string[];
+  legacySchedules: string[];
+  legacySessions: string[];
+  legacyScheduleLabs: Record<string, string>;
+  legacySessionLabs: Record<string, string>;
+  members: Praktikan[];
+  sessionScopes: { id: string; classId: string; labId: string }[];
+};
 
 function isSavedSchedule(value: unknown): value is Jadwal {
   if (typeof value !== 'object' || value === null) return false;
@@ -16,7 +27,8 @@ function isSavedSchedule(value: unknown): value is Jadwal {
 
 export function postSchedule(uid: string, body: SaveSchedule): Promise<Jadwal>;
 export function postSchedule(uid: string, body: ArchiveSchedule): Promise<{ id: string }>;
-export async function postSchedule(uid: string, body: SaveSchedule | ArchiveSchedule): Promise<Jadwal | { id: string }> {
+export function postSchedule(uid: string, body: { action: 'classes' }): Promise<ScheduleCatalog>;
+export async function postSchedule(uid: string, body: SaveSchedule | ArchiveSchedule | { action: 'classes' }): Promise<Jadwal | { id: string } | ScheduleCatalog> {
   const base = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
   if (!base) throw new Error('Alamat backend jadwal belum diatur (EXPO_PUBLIC_API_BASE_URL).');
   const origin = resolvePaymentApiOrigin(base, typeof __DEV__ !== 'undefined' && __DEV__);
@@ -59,6 +71,26 @@ export async function postSchedule(uid: string, body: SaveSchedule | ArchiveSche
   if (body.action === 'archive' && typeof payload === 'object' && payload !== null
     && 'id' in payload && payload.id === body.id) {
     return { id: body.id };
+  }
+  if (body.action === 'classes' && typeof payload === 'object' && payload !== null) {
+    const catalog = payload as Partial<ScheduleCatalog>;
+    if (Array.isArray(catalog.classes) && catalog.classes.every((item) =>
+      item && typeof item.id === 'string' && typeof item.nama === 'string' && typeof item.praktikumId === 'string') &&
+      Array.isArray(catalog.legacySchedules) && catalog.legacySchedules.every((id) => typeof id === 'string' && id.length > 0 && !id.includes('/')) &&
+      Array.isArray(catalog.legacySessions) && catalog.legacySessions.every((id) => typeof id === 'string' && id.length > 0 && !id.includes('/')) &&
+      Array.isArray(catalog.members) && catalog.members.every((member) => member && member.peran === 'praktikan' &&
+        typeof member.id === 'string' && typeof member.kelasId === 'string' && typeof member.nama === 'string' && typeof member.nim === 'string') &&
+      Array.isArray(catalog.sessionScopes) && catalog.sessionScopes.every((scope) => scope &&
+        typeof scope.id === 'string' && typeof scope.classId === 'string' && typeof scope.labId === 'string') &&
+      Array.isArray(catalog.labIds) && catalog.labIds.every((id) => typeof id === 'string' && !!id && !id.includes('/')) &&
+      Array.isArray(catalog.schedulingLabIds) && catalog.schedulingLabIds.every((id) => catalog.labIds?.includes(id)) &&
+      catalog.legacyScheduleLabs && catalog.legacySessionLabs &&
+      catalog.legacySchedules.every((id) => typeof catalog.legacyScheduleLabs?.[id] === 'string') &&
+      catalog.legacySessions.every((id) => typeof catalog.legacySessionLabs?.[id] === 'string')) {
+      return { classes: catalog.classes, legacySchedules: catalog.legacySchedules, legacySessions: catalog.legacySessions,
+        legacyScheduleLabs: catalog.legacyScheduleLabs, legacySessionLabs: catalog.legacySessionLabs,
+        members: catalog.members, sessionScopes: catalog.sessionScopes, labIds: catalog.labIds, schedulingLabIds: catalog.schedulingLabIds };
+    }
   }
   throw new Error('Respons backend jadwal tidak dapat diverifikasi. Muat ulang jadwal sebelum mencoba lagi.');
 }

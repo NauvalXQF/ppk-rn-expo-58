@@ -218,19 +218,21 @@ export function PracticumCrudSection() {
     const courseId = state.kelas.find((kelas) => kelas.id === classId)?.praktikumId;
     const scoped = laboratories.filter((lab) => lab.courseId && lab.courseId === courseId);
     if (state.currentUser?.peran === 'asprak') {
-      return scoped.filter((lab) => lab.id === classId && schedulingLabIds.includes(lab.id));
+      return scoped.filter((lab) => schedulingLabIds.includes(lab.id));
     }
-    const paired = scoped.find((lab) => lab.id === classId);
-    return paired ? [paired] : scoped;
+    return scoped;
   };
   const scheduleLabs = labsForClass(activeKelasJadwal);
+  const matchingSessionSchedules = (state.jadwal ?? []).filter((item) => item.kelasId === activeKelasSesi);
   const sessionLabs = labsForClass(activeKelasSesi);
   const effectiveLabIdJadwal = manualLabJadwal
     ? undefined
     : (scheduleLabs.find((lab) => lab.id === labIdJadwal)?.id ?? (!editJadwalId ? scheduleLabs[0]?.id : undefined));
   const effectiveLabIdSesi = manualLabSesi
     ? undefined
-    : (sessionLabs.find((lab) => lab.id === labIdSesi)?.id ?? (!editSesiId ? sessionLabs[0]?.id : undefined));
+    : (sessionLabs.find((lab) => lab.id === labIdSesi)?.id ?? (!editSesiId
+      ? (sessionLabs.find((lab) => matchingSessionSchedules.some((item) => item.labId === lab.id)) ?? sessionLabs[0])?.id
+      : undefined));
 
   const pesertaList = selectPesertaPraktikum(state);
   const jadwalList = selectJadwalUntukPengguna(state);
@@ -440,6 +442,7 @@ export function PracticumCrudSection() {
       await simpanSesi({
         id: editSesiId,
         kelasId: activeKelasSesi,
+        scheduleId: !editSesiId ? matchingSessionSchedules.find((item) => item.labId === effectiveLabIdSesi)?.id : undefined,
         topik: topikSesi,
         ruang: selectedLab ? selectedLab.nama : ruangSesi,
         labId: selectedLab?.id ?? effectiveLabIdSesi,

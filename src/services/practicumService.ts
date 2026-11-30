@@ -20,6 +20,7 @@ import {
   hasConfiguredFirebaseApp,
 } from '@/config/firebaseApp';
 import { postSchedule } from '@/services/scheduleApi';
+import { isCourseId } from '@/services/maps/laboratories';
 import { validateSessionStart } from '@/utils/date';
 import {
   DEFAULT_GRACE_PERIOD_MINUTES,
@@ -140,15 +141,15 @@ function assertAsprakLabScopeMemory(actor: Pengguna, kelasId: string) {
 }
 
 function assertSessionLabAssignment(
-  actor: Pengguna, classId: string, labId: unknown, courseId: unknown,
+  actor: Pengguna, labId: unknown, courseId: unknown,
   assignment: Record<string, unknown> | undefined, lab: Record<string, unknown> | undefined,
 ) {
   if (actor.peran !== 'asprak') return;
-  if (!assignment || assignment.active !== true || assignment.labId !== classId || labId !== classId
+  if (!assignment || assignment.active !== true || assignment.labId !== labId
     || (assignment.uid !== undefined && assignment.uid !== actor.id)
-    || (assignment.classId !== undefined && assignment.classId !== classId)
+    || (assignment.classId !== undefined && assignment.classId !== labId)
     || (assignment.courseId !== undefined && assignment.courseId !== courseId)
-    || typeof courseId !== 'string' || lab?.courseId !== courseId) {
+    || typeof courseId !== 'string' || lab?.courseId !== courseId || lab.aktif !== true) {
     throw new Error('Akses ditolak: laboratorium di luar penugasan yang terverifikasi.');
   }
 }
@@ -442,7 +443,7 @@ export async function saveScheduleToFirestore(
       classId: kelasId, hari, jamMulai, jamSelesai, labId, topik,
     });
   }
-  assertAsprakLabScopeMemory(actor, kelasId);
+  assertAsprakLabScopeMemory(actor, labId ?? kelasId);
 
   const id = input.id?.trim() || `jadwal-${Date.now().toString(36)}`;
   const praktikumId = input.praktikumId?.trim() || 'praktikum-ppk';
@@ -553,8 +554,6 @@ export async function saveSessionToFirestore(
   if (jamMulai >= jamSelesai) {
     throw new Error('Jam mulai harus lebih awal dari jam selesai.');
   }
-  assertAsprakLabScopeMemory(actor, kelasId);
-
   const db = getDb();
   const existingId = input.id?.trim();
   const id = existingId || `sesi-${db ? doc(collection(db, 'sessions')).id : Date.now().toString(36)}`;
@@ -584,6 +583,7 @@ export async function saveSessionToFirestore(
   if (!existingId || (!db && (!localPrevious || slotChanged(localPrevious)))) validateSessionStart(tanggal, jamMulai);
 
   if (!db) {
+    assertAsprakLabScopeMemory(actor, labMeta.labId ?? kelasId);
     return {
       id,
       praktikumId,
@@ -607,22 +607,7 @@ export async function saveSessionToFirestore(
   const ref = doc(db, 'sessions', id);
   if (existingId) {
     return runTransaction(db, async (tx) => {
-      const [snapshot, assignmentSnap] = await Promise.all([
-        tx.get(ref),
-        actor.peran === 'asprak'
-          ? tx.get(
-              doc(db, 'labAssignments', buildLabAssignmentId(kelasId, actor.id)),
-            )
-          : Promise.resolve(null),
-      ]);
-      if (
-        actor.peran === 'asprak' &&
-        (!assignmentSnap || !assignmentSnap.exists() || assignmentSnap.data()?.active !== true)
-      ) {
-        throw new Error(
-          'Akses ditolak: Anda hanya dapat mengelola sesi pada laboratorium/kelas tanggung jawab Anda.',
-        );
-      }
+      const snapshot = await tx.get(ref);
       if (!snapshot.exists()) throw new Error('Sesi tidak ditemukan di database.');
       const data = snapshot.data();
       if (data.archived === true) throw new Error('Sesi yang diarsipkan tidak dapat diedit.');
@@ -635,15 +620,30 @@ export async function saveSessionToFirestore(
         throw new Error('Tanggal dan jam hanya dapat diubah sebelum sesi pertama kali dibuka.');
       }
       if (waktuBerubah) validateSessionStart(tanggal, jamMulai);
-      if (actor.peran === 'asprak' && (waktuBerubah
+      const sourceLabId = data.labId || (await tx.get(doc(db, 'classes', kelasId))).data()?.labId;
+      if (actor.peran === 'asprak' && typeof sourceLabId !== 'string') throw new Error('Laboratorium sesi tidak dapat diverifikasi.');
+      await assertAsprakAssignedToLab(db, actor, sourceLabId, tx);
+      if (waktuBerubah
         || (labMeta.labId !== undefined && labMeta.labId !== data.labId)
-        || (policyMeta.courseId !== undefined && policyMeta.courseId !== data.courseId))) {
-        const [kelas, lab] = await Promise.all([
-          tx.get(doc(db, 'classes', kelasId)), tx.get(doc(db, 'laboratories', kelasId)),
+        || (policyMeta.courseId !== undefined && policyMeta.courseId !== data.courseId)) {
+        const labId = labMeta.labId ?? sourceLabId;
+        if (typeof labId !== 'string' || !isCourseId(labId)) throw new Error('Laboratorium sesi tidak dapat diverifikasi.');
+        const [lab, assignment, schedule] = await Promise.all([
+          tx.get(doc(db, 'laboratories', labId)),
+          actor.peran === 'asprak' ? tx.get(doc(db, 'labAssignments', buildLabAssignmentId(labId, actor.id))) : null,
+          typeof data.scheduleId === 'string' && labMeta.labId !== undefined && labMeta.labId !== data.labId
+            ? tx.get(doc(db, 'schedules', data.scheduleId)) : null,
         ]);
-        const classroom = kelas.data();
-        assertSessionLabAssignment(actor, kelasId, labMeta.labId ?? data.labId ?? classroom?.labId,
-          classroom?.praktikumId, assignmentSnap?.data(), lab.data());
+        const courseId = data.praktikumId ?? data.courseId ?? praktikumId;
+        if (lab.data()?.courseId !== courseId || lab.data()?.aktif !== true
+          || (policyMeta.courseId !== undefined && policyMeta.courseId !== courseId)) {
+          throw new Error('Pilih laboratorium aktif dari mata kuliah yang sama dengan kelas.');
+        }
+        assertSessionLabAssignment(actor, labId, courseId, assignment?.data(), lab.data());
+        if (schedule) {
+          const pinnedLab = schedule.data()?.labId || (await tx.get(doc(db, 'classes', kelasId))).data()?.labId;
+          if (!schedule.exists() || pinnedLab !== labId) throw new Error('Laboratorium sesi harus sesuai dengan jadwal yang dipilih.');
+        }
       }
       tx.update(ref, {
         topik,
@@ -667,9 +667,10 @@ export async function saveSessionToFirestore(
   }
 
   if (!scheduleId) {
-    const schedules = await getDocs(query(collection(db, 'schedules'), where('classId', '==', kelasId)));
-    const active = schedules.docs.filter((item) => item.data().archived !== true);
     const effectiveLabId = labMeta.labId ?? (await getDoc(doc(db, 'classes', kelasId))).data()?.labId;
+    const filter = actor.peran === 'asprak' && effectiveLabId ? where('labId', '==', effectiveLabId) : where('classId', '==', kelasId);
+    const schedules = await getDocs(query(collection(db, 'schedules'), filter));
+    const active = schedules.docs.filter((item) => item.data().archived !== true && item.data().classId === kelasId);
     scheduleId = active.find((item) => effectiveLabId && item.data().labId === effectiveLabId)?.id
       ?? active.find((item) => !item.data().labId)?.id;
     if (!scheduleId && active.length > 0) {
@@ -696,45 +697,36 @@ export async function saveSessionToFirestore(
     updatedAt: serverTimestamp(),
   };
   const scheduleRef = doc(db, 'schedules', scheduleId);
-  const policyLabId = labMeta.labId ?? kelasId;
   const savedPayload = await runTransaction(db, async (tx) => {
-    const [kelas, jadwal, labSnap, assignmentSnap] = await Promise.all([
-      tx.get(doc(db, 'classes', kelasId)),
-      tx.get(scheduleRef),
-      tx.get(doc(db, 'laboratories', policyLabId)),
-      actor.peran === 'asprak'
-        ? tx.get(
-            doc(db, 'labAssignments', buildLabAssignmentId(kelasId, actor.id)),
-          )
-        : Promise.resolve(null),
-    ]);
-    if (
-      actor.peran === 'asprak' &&
-      (!assignmentSnap || !assignmentSnap.exists() || assignmentSnap.data()?.active !== true)
-    ) {
-      throw new Error(
-        'Akses ditolak: Anda hanya dapat mengelola sesi pada laboratorium/kelas tanggung jawab Anda.',
-      );
-    }
-    if (!kelas.exists() || kelas.data().archived === true) {
+    const jadwal = await tx.get(scheduleRef);
+    const kelas = actor.peran !== 'asprak' || !jadwal.data()?.labId ? await tx.get(doc(db, 'classes', kelasId)) : null;
+    const classroom = kelas?.data();
+    if (kelas && (!classroom || classroom.archived === true || classroom.aktif === false)) {
       throw new Error('Pilih kelas yang tersedia dan aktif.');
     }
     if (!jadwal.exists() || jadwal.data().archived === true || jadwal.data().classId !== kelasId) {
       throw new Error('Jadwal harus aktif dan berasal dari kelas sesi.');
     }
-    const scheduleLabId = jadwal.data().labId;
-    assertSessionLabAssignment(actor, kelasId, labMeta.labId ?? kelas.data().labId,
-      kelas.data().praktikumId, assignmentSnap?.data(), labSnap.data());
-    if (scheduleLabId && scheduleLabId !== (labMeta.labId ?? kelas.data().labId)) {
+    const scheduleLabId = jadwal.data().labId || classroom?.labId;
+    const labId = labMeta.labId ?? scheduleLabId;
+    if (scheduleLabId && scheduleLabId !== labId) {
       throw new Error('Laboratorium sesi harus sesuai dengan jadwal yang dipilih.');
     }
-    const labData = labSnap.exists() ? labSnap.data() : undefined;
-    const resolvedCourseId =
-      policyMeta.courseId ||
-      (typeof labData?.courseId === 'string' && labData.courseId.trim()
-        ? labData.courseId.trim()
-        : undefined) ||
-      praktikumId;
+    if (typeof labId !== 'string' || !isCourseId(labId)) throw new Error('Pilih laboratorium yang sesuai dengan jadwal aktif kelas.');
+    assertAsprakLabScopeMemory(actor, labId);
+    const [labSnap, assignmentSnap] = await Promise.all([
+      tx.get(doc(db, 'laboratories', labId)),
+      actor.peran === 'asprak' ? tx.get(doc(db, 'labAssignments', buildLabAssignmentId(labId, actor.id))) : null,
+    ]);
+    const labData = labSnap.data();
+    const resolvedCourseId = classroom?.praktikumId ?? jadwal.data().praktikumId ?? praktikumId;
+    if (typeof resolvedCourseId !== 'string' || !isCourseId(resolvedCourseId)
+      || labData?.courseId !== resolvedCourseId || labData?.aktif !== true
+      || (policyMeta.courseId !== undefined && policyMeta.courseId !== resolvedCourseId)
+      || (jadwal.data().praktikumId !== undefined && jadwal.data().praktikumId !== resolvedCourseId)) {
+      throw new Error('Pilih laboratorium aktif dari mata kuliah yang sama dengan kelas.');
+    }
+    assertSessionLabAssignment(actor, labId, resolvedCourseId, assignmentSnap?.data(), labData);
     const resolvedGracePeriodMinutes =
       policyMeta.gracePeriodMinutes ??
       (typeof labData?.gracePeriodMinutes === 'number' &&
@@ -750,6 +742,8 @@ export async function saveSessionToFirestore(
 
     const fullData = {
       ...baseData,
+      labId,
+      praktikumId: resolvedCourseId,
       courseId: resolvedCourseId,
       gracePeriodMinutes: resolvedGracePeriodMinutes,
       lateFineAmount: resolvedLateFineAmount,
@@ -774,7 +768,9 @@ export async function deleteSessionFromFirestore(
       if (!snapshot.exists()) throw new Error('Sesi tidak ditemukan di database.');
       const data = snapshot.data();
       if (actor.peran === 'asprak') {
-        await assertAsprakAssignedToLab(db, actor, String(data.classId ?? ''), tx);
+        const labId = data.labId || (await tx.get(doc(db, 'classes', data.classId))).data()?.labId;
+        if (typeof labId !== 'string') throw new Error('Laboratorium sesi tidak dapat diverifikasi.');
+        await assertAsprakAssignedToLab(db, actor, labId, tx);
       }
       if (data.archived === true) return;
       if (data.status === 'open' || (data.openedAt != null && data.closedAt == null)) {
@@ -806,7 +802,9 @@ export async function updateSessionStatusInFirestore(
     if (!snapshot.exists()) throw new Error('Sesi tidak ditemukan di database.');
     const data = snapshot.data();
     if (actor.peran === 'asprak') {
-      await assertAsprakAssignedToLab(db, actor, String(data.classId ?? ''), tx);
+      const labId = data.labId || (await tx.get(doc(db, 'classes', data.classId))).data()?.labId;
+      if (typeof labId !== 'string') throw new Error('Laboratorium sesi tidak dapat diverifikasi.');
+      await assertAsprakAssignedToLab(db, actor, labId, tx);
     }
     if (data.archived === true) throw new Error('Sesi sudah diarsipkan.');
 
@@ -981,38 +979,13 @@ function selectCanonicalActiveMembers(members: Praktikan[]): Praktikan[] {
   return [sorted[0]];
 }
 
-function mapActiveAssignedLabIds(
-  docs: QueryDocumentSnapshot[],
-  uid: string,
-  requirePhysicalLab = false,
-): string[] {
-  const labIds = new Set<string>();
-  for (const d of docs) {
-    const data = d.data();
-    const rawLabId =
-      typeof data.labId === 'string' && data.labId.trim()
-        ? data.labId.trim()
-        : !requirePhysicalLab && typeof data.classId === 'string' && data.classId.trim()
-          ? data.classId.trim()
-          : '';
-    if (
-      data.active === true &&
-      data.uid === uid &&
-      rawLabId &&
-      d.id === buildLabAssignmentId(rawLabId, uid)
-    ) {
-      labIds.add(rawLabId);
-    }
-  }
-  return Array.from(labIds).sort((a, b) => a.localeCompare(b));
-}
-
 export interface PracticumSnapshotCallbacks {
   onClasses: (kelas: Kelas[]) => void;
   onMembers: (praktikan: Praktikan[]) => void;
   onSchedules: (jadwal: Jadwal[]) => void;
   onSessions: (sesi: Sesi[]) => void;
   onAssignedLabs?: (labIds: string[], schedulingLabIds: string[]) => void;
+  onLeaveScopes?: (scopes: { id: string; classId: string; labId: string }[]) => void;
   onError: (message: string) => void;
 }
 
@@ -1171,43 +1144,39 @@ export function subscribePracticumRealtime(
   }
 
   if (currentUser.peran === 'asprak') {
+    const firestore = db;
+    const asprakUid = currentUser.id;
     const labUnsubs = new Map<string, Unsubscribe[]>();
-    const classesByLab = new Map<string, Kelas | null>();
-    const membersByLab = new Map<string, Praktikan[]>();
+    let scopedClasses: Kelas[] = [];
+    let scopedMembers: Praktikan[] = [];
+    let catalogRequest = 0;
+    let legacyUnsubs: Unsubscribe[] = [];
+    const legacySchedules = new Map<string, Jadwal>();
+    const legacySessions = new Map<string, Sesi>();
     const schedulesByLab = new Map<string, Jadwal[]>();
     const sessionsByLab = new Map<string, Sesi[]>();
 
-    const emitClasses = () => {
-      const list: Kelas[] = [];
-      for (const k of classesByLab.values()) {
-        if (k) list.push(k);
-      }
-      callbacks.onClasses(list);
-    };
-
-    const emitMembers = () => {
-      const list: Praktikan[] = [];
-      for (const items of membersByLab.values()) {
-        list.push(...items);
-      }
-      callbacks.onMembers(list);
-    };
+    const emitClasses = () => callbacks.onClasses(scopedClasses);
+    const emitMembers = () => callbacks.onMembers(scopedMembers);
 
     const emitSchedules = () => {
-      const list: Jadwal[] = [];
+      const list = new Map(legacySchedules);
       for (const items of schedulesByLab.values()) {
-        list.push(...items);
+        for (const item of items) list.set(item.id, item);
       }
-      callbacks.onSchedules(list);
+      callbacks.onSchedules([...list.values()]);
     };
 
     const emitSessions = () => {
-      const list: Sesi[] = [];
+      const list = new Map(legacySessions);
       for (const items of sessionsByLab.values()) {
-        list.push(...items);
+        for (const item of items) list.set(item.id, item);
       }
-      callbacks.onSessions(list);
+      const sessions = [...list.values()];
+      callbacks.onSessions(sessions);
     };
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let legacyKey = '';
 
     const cleanupLab = (labId: string) => {
       const list = labUnsubs.get(labId);
@@ -1215,8 +1184,6 @@ export function subscribePracticumRealtime(
         for (const u of list) u();
         labUnsubs.delete(labId);
       }
-      classesByLab.delete(labId);
-      membersByLab.delete(labId);
       schedulesByLab.delete(labId);
       sessionsByLab.delete(labId);
     };
@@ -1227,39 +1194,7 @@ export function subscribePracticumRealtime(
 
       unsubList.push(
         onSnapshot(
-          doc(db, 'classes', labId),
-          (snap) => {
-            if (!snap.exists() || snap.data().archived === true) {
-              classesByLab.set(labId, null);
-            } else {
-              const data = snap.data();
-              classesByLab.set(labId, {
-                id: snap.id,
-                nama: String(data.nama ?? data.name ?? snap.id),
-                praktikumId: String(data.praktikumId ?? 'praktikum-ppk'),
-                asistenId: data.createdBy ? String(data.createdBy) : undefined,
-              });
-            }
-            emitClasses();
-          },
-          () => {},
-        ),
-      );
-
-      unsubList.push(
-        onSnapshot(
-          query(collection(db, 'classMembers'), where('classId', '==', labId)),
-          (snap) => {
-            membersByLab.set(labId, mapActiveMembers(snap.docs));
-            emitMembers();
-          },
-          (err) => callbacks.onError(`Gagal memuat peserta lab: ${err.message}`),
-        ),
-      );
-
-      unsubList.push(
-        onSnapshot(
-          query(collection(db, 'schedules'), where('classId', '==', labId)),
+          query(collection(db, 'schedules'), where('labId', '==', labId)),
           (snap) => {
             const items = snap.docs
               .filter((d) => d.data().archived !== true)
@@ -1273,7 +1208,7 @@ export function subscribePracticumRealtime(
 
       unsubList.push(
         onSnapshot(
-          query(collection(db, 'sessions'), where('classId', '==', labId)),
+          query(collection(db, 'sessions'), where('labId', '==', labId)),
           { includeMetadataChanges: true },
           (snap) => {
             if (snap.metadata.hasPendingWrites) return;
@@ -1294,43 +1229,81 @@ export function subscribePracticumRealtime(
       collection(db, 'labAssignments'),
       where('uid', '==', currentUser.id),
     );
+    function syncLabs(labIds: string[], schedulingLabs: string[]) {
+      callbacks.onAssignedLabs?.(labIds, schedulingLabs);
+      const nextSet = new Set(labIds);
+      for (const labId of labUnsubs.keys()) if (!nextSet.has(labId)) cleanupLab(labId);
+      for (const labId of labIds) subscribeLab(labId);
+      emitSchedules();
+      emitSessions();
+    }
     const unsubAssignments = onSnapshot(
       assignmentsQuery,
       (snap) => {
-        const nextLabIds = mapActiveAssignedLabIds(snap.docs, currentUser.id);
-        callbacks.onAssignedLabs?.(nextLabIds, mapActiveAssignedLabIds(snap.docs, currentUser.id, true));
-        const nextSet = new Set(nextLabIds);
-
-        let removed = false;
-        for (const existingLabId of Array.from(labUnsubs.keys())) {
-          if (!nextSet.has(existingLabId)) {
-            cleanupLab(existingLabId);
-            removed = true;
-          }
+        const request = ++catalogRequest;
+        clearTimeout(refreshTimer);
+        scopedClasses = [];
+        scopedMembers = [];
+        callbacks.onLeaveScopes?.([]);
+        legacyKey = '';
+        legacyUnsubs.forEach((unsubscribe) => unsubscribe());
+        legacyUnsubs = [];
+        legacySchedules.clear();
+        legacySessions.clear();
+        syncLabs([], []);
+        emitClasses();
+        emitMembers();
+        function refreshCatalog() {
+          void postSchedule(asprakUid, { action: 'classes' }).then((catalog) => {
+            if (request !== catalogRequest) return;
+            syncLabs(catalog.labIds, catalog.schedulingLabIds);
+            scopedClasses = catalog.classes;
+            scopedMembers = catalog.members;
+            callbacks.onLeaveScopes?.(catalog.sessionScopes);
+            emitClasses();
+            emitMembers();
+            const nextKey = JSON.stringify([catalog.legacyScheduleLabs, catalog.legacySessionLabs]);
+            if (legacyKey === nextKey) return;
+            legacyKey = nextKey;
+            legacyUnsubs.forEach((unsubscribe) => unsubscribe());
+            legacyUnsubs = [];
+            legacySchedules.clear();
+            legacySessions.clear();
+            emitSchedules();
+            emitSessions();
+            for (const id of catalog.legacySchedules) {
+              legacyUnsubs.push(onSnapshot(doc(firestore, 'schedules', id), (snap) => {
+                if (request !== catalogRequest || legacyKey !== nextKey) return;
+                const data = snap.data();
+                if (data && !data.archived && !data.labId) legacySchedules.set(id, mapScheduleDoc(id, { ...data, labId: catalog.legacyScheduleLabs[id] }));
+                else legacySchedules.delete(id);
+                emitSchedules();
+              }, (err) => callbacks.onError(`Gagal memuat jadwal lama: ${err.message}`)));
+            }
+            for (const id of catalog.legacySessions) {
+              legacyUnsubs.push(onSnapshot(doc(firestore, 'sessions', id), (snap) => {
+                if (request !== catalogRequest || legacyKey !== nextKey) return;
+                const data = snap.data();
+                if (data && !data.archived && !data.labId) legacySessions.set(id, mapSessionDoc(id, { ...data, labId: catalog.legacySessionLabs[id] }));
+                else legacySessions.delete(id);
+                emitSessions();
+              }, (err) => callbacks.onError(`Gagal memuat sesi lama: ${err.message}`)));
+            }
+          }).catch((err) => {
+            if (request === catalogRequest) callbacks.onError(`Gagal memuat kelas untuk penjadwalan: ${err.message}`);
+          }).finally(() => {
+            if (request === catalogRequest) refreshTimer = setTimeout(refreshCatalog, 15_000);
+          });
         }
-
-        if (nextLabIds.length === 0) {
-          emitClasses();
-          emitMembers();
-          emitSchedules();
-          emitSessions();
-          return;
-        }
-
-        for (const labId of nextLabIds) {
-          subscribeLab(labId);
-        }
-        if (removed) {
-          emitClasses();
-          emitMembers();
-          emitSchedules();
-          emitSessions();
-        }
+        if (snap.docs.some((item) => item.data().active === true)) refreshCatalog();
       },
       (err) => callbacks.onError(`Gagal memuat penugasan laboratorium: ${err.message}`),
     );
 
     return () => {
+      catalogRequest++;
+      clearTimeout(refreshTimer);
+      legacyUnsubs.forEach((unsubscribe) => unsubscribe());
       unsubAssignments();
       for (const labId of Array.from(labUnsubs.keys())) {
         cleanupLab(labId);

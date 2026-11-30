@@ -4,7 +4,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   query,
   runTransaction,
   serverTimestamp,
@@ -42,6 +44,15 @@ export interface ClassMember {
   updatedAt?: unknown;
 }
 
+export function matchesPraktikanImportTarget(
+  preview: { courseId: string; labId: string; classId: string } | undefined,
+  courseId: string,
+  labId: string | undefined,
+  classId: string | undefined,
+): boolean {
+  return Boolean(preview && preview.courseId === courseId && preview.labId === labId && preview.classId === classId);
+}
+
 export interface ProvisionUserInput {
   rowId: string;
   role: 'praktikan' | 'asprak';
@@ -59,11 +70,13 @@ export interface ProvisionUserResult {
   activationEmailFailed?: boolean;
 }
 
-export type ProvisionUsersFn = (input: {
+type ProvisionUsersInput = {
   courseId: string;
   labId: string;
+  classId?: string;
   users: ProvisionUserInput[];
-}) => Promise<ProvisionUserResult[]>;
+};
+export type ProvisionUsersFn = (input: ProvisionUsersInput) => Promise<ProvisionUserResult[]>;
 
 const MAX_PROVISION_BATCH_ROWS = 100;
 const MAX_PROVISION_BODY_BYTES = 14_000;
@@ -79,15 +92,14 @@ function utf8Length(text: string): number {
 
 function chunkProvisionUsers(
   users: ProvisionUserInput[],
-  courseId: string,
-  labId: string,
+  scope: Omit<ProvisionUsersInput, 'users'>,
 ): ProvisionUserInput[][] {
   const chunks: ProvisionUserInput[][] = [];
   let current: ProvisionUserInput[] = [];
 
   for (const user of users) {
     const candidate = [...current, user];
-    const byteLength = utf8Length(JSON.stringify({ courseId, labId, users: candidate }));
+    const byteLength = utf8Length(JSON.stringify({ ...scope, users: candidate }));
     if (
       current.length > 0 &&
       (candidate.length > MAX_PROVISION_BATCH_ROWS || byteLength >= MAX_PROVISION_BODY_BYTES)
@@ -104,11 +116,7 @@ function chunkProvisionUsers(
   return chunks;
 }
 
-export async function provisionBulkUsersViaBackend(input: {
-  courseId: string;
-  labId: string;
-  users: ProvisionUserInput[];
-}): Promise<ProvisionUserResult[]> {
+export async function provisionBulkUsersViaBackend(input: ProvisionUsersInput): Promise<ProvisionUserResult[]> {
   if (!input.labId.trim() || !input.courseId.trim()) {
     throw new Error('Mata kuliah dan laboratorium tujuan wajib dipilih.');
   }
@@ -140,11 +148,12 @@ export async function provisionBulkUsersViaBackend(input: {
     if (identity) seen.add(identityKey);
     return true;
   });
-  const chunks = chunkProvisionUsers(unique, input.courseId, input.labId);
+  const scope = { courseId: input.courseId, labId: input.labId, classId: input.classId };
+  const chunks = chunkProvisionUsers(unique, scope);
   let completedChunks = 0;
 
   for (const [index, chunk] of chunks.entries()) {
-    const body = JSON.stringify({ courseId: input.courseId, labId: input.labId, users: chunk });
+    const body = JSON.stringify({ ...scope, users: chunk });
     if (utf8Length(body) >= MAX_PROVISION_BODY_BYTES) {
       allResults.push(...chunk.map(({ rowId }) => ({ rowId, outcome: 'error' as const, code: 'INVALID_ROW' })));
       continue;
@@ -258,18 +267,6 @@ export async function commitBulkLaboratorium(
 
     batch.set(labRef, labDoc);
 
-    // Synchronize 1-to-1 with classes/{labId} for backwards compatibility
-    const classRef = doc(db, 'classes', labId);
-    batch.set(classRef, {
-      id: labId,
-      nama: data.nama.trim(),
-      praktikumId: courseId,
-      labId,
-      aktif: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
     pending.push(row);
     // Alokasi aturan Firestore maksimal 20 akses dokumen per batch.
     if (pending.length === 6 && !await commitPending()) break;
@@ -286,7 +283,7 @@ export async function commitBulkPraktikan(
   actor: ProfilPengguna,
   labId: string,
   acceptedRows: BulkRowItem<PraktikanRowData>[],
-  options: { courseId: string; provisionUsers?: ProvisionUsersFn },
+  options: { courseId: string; classId?: string; provisionUsers?: ProvisionUsersFn },
 ): Promise<{ successCount: number; errors: string[]; committedRowIds: string[] }> {
   if (actor.role !== 'aslab') {
     throw new Error('Hanya Aslab yang berwenang mengeksekusi bulk praktikan.');
@@ -301,9 +298,11 @@ export async function commitBulkPraktikan(
 
   const provisionFn = options.provisionUsers ?? provisionBulkUsersViaBackend;
   const courseId = options.courseId;
+  const classId = options.classId ?? labId;
   const results = await provisionFn({
     courseId,
     labId,
+    classId,
     users: validRows.map((row) => ({
       rowId: row.id,
       role: 'praktikan',
@@ -341,12 +340,12 @@ export async function commitBulkPraktikan(
     const chunk = members.slice(start, start + 15);
     try {
       await runTransaction(db, async (tx) => {
-        const refs = chunk.map(({ uid }) => doc(db, 'classMembers', `${labId}_${uid}`));
+        const refs = chunk.map(({ uid }) => doc(db, 'classMembers', `${classId}_${uid}`));
         const snapshots = await Promise.all(refs.map((ref) => tx.get(ref)));
         chunk.forEach(({ uid, nim, nama }, index) => {
           tx.set(refs[index], {
             uid, nim, nama,
-            classId: labId,
+            classId,
             active: true,
             ...(snapshots[index].exists() ? {} : { createdAt: serverTimestamp() }),
             updatedAt: serverTimestamp(),
@@ -451,27 +450,28 @@ export async function commitBulkAsprak(
 }
 
 /**
- * Transfers a praktikan from lab A to lab B atomically without touching schedules.
+ * Transfers class membership within one course without changing schedules.
  */
 export async function transferPraktikan(
   actor: ProfilPengguna,
-  fromLabId: string,
-  toLabId: string,
+  fromClassId: string,
+  toClassId: string,
   member: { id?: string; classId?: string; uid: string; nim: string; nama: string; email?: string },
-  options?: { courseId: string; provisionUsers?: ProvisionUsersFn },
+  options?: { courseId: string; labId: string; provisionUsers?: ProvisionUsersFn },
 ): Promise<void> {
   if (actor.role !== 'aslab') {
     throw new Error('Hanya Aslab yang berwenang memindahkan praktikan.');
   }
-  if (fromLabId === toLabId) {
-    throw new Error('Laboratorium tujuan harus berbeda dengan laboratorium asal.');
+  if (fromClassId === toClassId) {
+    throw new Error('Kelas tujuan harus berbeda dengan kelas asal.');
   }
 
   let uid = member.uid.trim();
   if (member.email && options?.provisionUsers) {
     const res = await options.provisionUsers({
       courseId: options.courseId,
-      labId: toLabId,
+      labId: options.labId,
+      classId: toClassId,
       users: [
         {
           rowId: 'transfer-praktikan',
@@ -491,12 +491,28 @@ export async function transferPraktikan(
   const db = getFirebaseDb();
   const oldDocId =
     member.id ||
-    (member.classId ? `${member.classId}_${uid}` : `${fromLabId}_${uid}`);
+    (member.classId ? `${member.classId}_${uid}` : `${fromClassId}_${uid}`);
   const oldRef = doc(db, 'classMembers', oldDocId);
-  const newRef = doc(db, 'classMembers', `${toLabId}_${uid}`);
+  const newRef = doc(db, 'classMembers', `${toClassId}_${uid}`);
   await runTransaction(db, async (tx) => {
-    const existingDest = await tx.get(newRef);
-    tx.update(oldRef, { active: false, updatedAt: serverTimestamp() });
+    const [source, existingDest, originClass, targetClass] = await Promise.all([
+      tx.get(oldRef), tx.get(newRef), tx.get(doc(db, 'classes', fromClassId)), tx.get(doc(db, 'classes', toClassId)),
+    ]);
+    const origin = originClass.data();
+    const target = targetClass.data();
+    if (!origin?.praktikumId || !target || origin.praktikumId !== target.praktikumId
+      || origin.archived === true || origin.aktif === false || target.archived === true || target.aktif === false) {
+      throw new Error('Kelas asal dan tujuan harus aktif dan berasal dari mata kuliah yang sama.');
+    }
+    const membership = source.data();
+    if (membership?.uid !== uid || membership.classId !== fromClassId || membership.active !== true) {
+      throw new Error('Keanggotaan Praktikan asal sudah tidak aktif atau tidak dapat diverifikasi.');
+    }
+    tx.update(oldRef, {
+      active: false,
+      updatedAt: serverTimestamp(),
+      ...(oldDocId !== `${fromClassId}_${uid}` ? { transferredToClassId: toClassId } : {}),
+    });
     const fields = {
       nama: member.nama,
       nim: member.nim,
@@ -504,7 +520,7 @@ export async function transferPraktikan(
       updatedAt: serverTimestamp(),
     };
     if (existingDest.exists()) tx.update(newRef, fields);
-    else tx.set(newRef, { ...fields, classId: toLabId, uid, createdAt: serverTimestamp() });
+    else tx.set(newRef, { ...fields, classId: toClassId, uid, createdAt: serverTimestamp() });
   });
 }
 
@@ -549,67 +565,73 @@ export async function transferAsprak(
   }
 
   const db = getFirebaseDb();
-  const batch = writeBatch(db);
-
-  const oldAssignRef = doc(db, 'labAssignments', `${fromLabId}_${uid}`);
-  batch.update(oldAssignRef, {
-    active: false,
-    transferredTo: toLabId,
-    updatedAt: serverTimestamp(),
-    updatedBy: actor.uid,
-  });
-
-  const newAssignRef = doc(db, 'labAssignments', `${toLabId}_${uid}`);
-  batch.set(newAssignRef, {
-    id: `${toLabId}_${uid}`,
-    labId: toLabId,
-    courseId: targetCourseId,
-    uid,
-    nip: asprak.nip,
-    nama: asprak.nama,
-    email: asprak.email ?? '',
-    active: true,
-    transferredFrom: fromLabId,
-    assignedBy: actor.uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
-
   const oldLabRef = doc(db, 'laboratories', fromLabId);
-  batch.update(oldLabRef, {
-    asprakUids: arrayRemove(uid),
-    updatedAt: serverTimestamp(),
-    updatedBy: actor.uid,
-  });
-
   const newLabRef = doc(db, 'laboratories', toLabId);
-  batch.update(newLabRef, {
-    asprakUids: arrayUnion(uid),
-    updatedAt: serverTimestamp(),
-    updatedBy: actor.uid,
-  });
+  await runTransaction(db, async (tx) => {
+    await Promise.all([tx.get(oldLabRef), tx.get(newLabRef)]);
+    const { docs: sourceAssignments } = await getActiveLabAssignments(fromLabId, uid);
+    if (!sourceAssignments.length) throw new Error('Penugasan Asprak asal sudah tidak aktif.');
+    for (const assignment of sourceAssignments) {
+      tx.update(assignment.ref, {
+        active: false,
+        transferredTo: toLabId,
+        updatedAt: serverTimestamp(),
+        updatedBy: actor.uid,
+      });
+    }
 
-  await batch.commit();
+    const newAssignRef = doc(db, 'labAssignments', `${toLabId}_${uid}`);
+    tx.set(newAssignRef, {
+      id: `${toLabId}_${uid}`,
+      labId: toLabId,
+      courseId: targetCourseId,
+      uid,
+      nip: asprak.nip,
+      nama: asprak.nama,
+      email: asprak.email ?? '',
+      active: true,
+      transferredFrom: fromLabId,
+      assignedBy: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    tx.update(oldLabRef, {
+      asprakUids: arrayRemove(uid),
+      updatedAt: serverTimestamp(),
+      updatedBy: actor.uid,
+    });
+    tx.update(newLabRef, {
+      asprakUids: arrayUnion(uid),
+      updatedAt: serverTimestamp(),
+      updatedBy: actor.uid,
+    });
+  });
 }
 
-export async function fetchLabMembers(labId: string): Promise<ClassMember[]> {
+export async function fetchActiveClasses(courseId?: string) {
   const db = getFirebaseDb();
-  const classSnap = await getDocs(
-    query(collection(db, 'classes'), where('labId', '==', labId)),
-  );
-  const classIds = Array.from(
-    new Set([labId, ...classSnap.docs.map((d) => d.id)]),
-  ).slice(0, 10);
+  const classes = collection(db, 'classes');
+  const snapshot = await getDocs(courseId ? query(classes, where('praktikumId', '==', courseId)) : classes);
+  return snapshot.docs.flatMap((item) => {
+    const data = item.data();
+    return data.archived === true || data.aktif === false || !data.praktikumId ? [] : [{
+      id: item.id, nama: String(data.nama ?? data.name ?? item.id), courseId: String(data.praktikumId),
+      legacyLabId: typeof data.labId === 'string' ? data.labId : undefined,
+    }];
+  });
+}
 
+export async function fetchClassMembers(classId: string): Promise<ClassMember[]> {
+  const db = getFirebaseDb();
   const q = query(
     collection(db, 'classMembers'),
-    where('classId', 'in', classIds),
+    where('classId', '==', classId),
     where('active', '==', true),
   );
   const snap = await getDocs(q);
   const byUid = new Map<string, ClassMember>();
   for (const d of snap.docs) {
-    const item = { id: d.id, ...(d.data() as ClassMember) };
+    const item = { ...(d.data() as ClassMember), id: d.id };
     if (!byUid.has(item.uid)) {
       byUid.set(item.uid, item);
     }
@@ -617,17 +639,47 @@ export async function fetchLabMembers(labId: string): Promise<ClassMember[]> {
   return Array.from(byUid.values());
 }
 
+async function getActiveLabAssignments(labId: string, uid?: string) {
+  const db = getFirebaseDb();
+  const assignments = collection(db, 'labAssignments');
+  const filters = [where('active', '==', true), ...(uid ? [where('uid', '==', uid)] : [])];
+  const [current, lab, classes, canonical] = await Promise.all([
+    getDocsFromServer(query(assignments, where('labId', '==', labId), ...filters)),
+    getDocFromServer(doc(db, 'laboratories', labId)),
+    getDocsFromServer(query(collection(db, 'classes'), where('labId', '==', labId))),
+    uid ? getDocFromServer(doc(db, 'labAssignments', `${labId}_${uid}`)) : undefined,
+  ]);
+  const courseId = lab.data()?.courseId;
+  const linkedClassIds = new Set(classes.docs.filter((item) => courseId && item.data().praktikumId === courseId).map((item) => item.id));
+  const legacy = await Promise.all([...linkedClassIds].map((classId) =>
+    getDocsFromServer(query(assignments, where('classId', '==', classId), ...filters))));
+  const data = canonical?.data();
+  const matchesLab = data?.labId != null ? data.labId === labId : !data?.classId || linkedClassIds.has(data.classId);
+  const unindexed = data?.active === true && (data.uid === uid || data.uid === undefined)
+    && matchesLab && (data.uid === undefined || (data.labId == null && data.classId === undefined));
+  return { linkedClassIds, docs: [...current.docs, ...legacy.flatMap((result) => result.docs.filter((item) => item.data().labId == null)),
+    ...(canonical && unindexed ? [canonical] : [])] };
+}
+
 export async function fetchLabAspraks(labId: string): Promise<LabAssignment[]> {
   const db = getFirebaseDb();
-  const q = query(
-    collection(db, 'labAssignments'),
-    where('labId', '==', labId),
-    where('active', '==', true),
-  );
-  const snap = await getDocs(q);
+  const [{ docs: assignments, linkedClassIds }, lab] = await Promise.all([getActiveLabAssignments(labId), getDoc(doc(db, 'laboratories', labId))]);
+  const summary = lab.data()?.asprakUids;
+  const candidates: string[] = Array.isArray(summary) ? summary.filter((value) => typeof value === 'string') : [];
+  const profiles = assignments.some((item) => !item.data()?.uid) || candidates.length
+    ? await fetchAvailableAspraks() : [];
+  const byId = new Map(profiles.map((item) => [`${labId}_${item.uid}`, item]));
+  const seen = new Set(assignments.map((item) => item.id));
+  const sparse = await Promise.all(candidates.filter((uid) => !seen.has(`${labId}_${uid}`))
+    .map((uid) => getDoc(doc(db, 'labAssignments', `${labId}_${uid}`))));
   const byUid = new Map<string, LabAssignment>();
-  for (const d of snap.docs) {
-    const item = { ...(d.data() as LabAssignment), id: d.id };
+  for (const d of [...assignments, ...sparse]) {
+    const data = d.data();
+    const profile = byId.get(d.id);
+    const uid = data?.uid ?? profile?.uid;
+    const matchesLab = data?.labId != null ? data.labId === labId : !data?.classId || linkedClassIds.has(data.classId);
+    if (!uid || data?.active !== true || !matchesLab) continue;
+    const item = { ...profile, ...data, uid, id: d.id } as LabAssignment;
     if (!byUid.has(item.uid) || d.id === `${labId}_${item.uid}`) {
       byUid.set(item.uid, item);
     }
@@ -724,21 +776,25 @@ export async function unassignAsprakFromLab(
   if (actor.role !== 'aslab') {
     throw new Error('Hanya Aslab yang berwenang mencopot Asprak dari lab.');
   }
+  if (typeof asprakUid !== 'string' || !asprakUid.trim()) throw new Error('UID Asprak tidak dapat diverifikasi.');
   const db = getFirebaseDb();
-  const batch = writeBatch(db);
-  const assignRef = doc(db, 'labAssignments', `${labId}_${asprakUid}`);
-  batch.update(assignRef, {
-    active: false,
-    updatedAt: serverTimestamp(),
-    updatedBy: actor.uid,
-  });
-
   const labRef = doc(db, 'laboratories', labId);
-  batch.update(labRef, {
-    asprakUids: arrayRemove(asprakUid),
-    updatedAt: serverTimestamp(),
-    updatedBy: actor.uid,
-  });
+  await runTransaction(db, async (tx) => {
+    // All assignment writers update the lab summary. A concurrent write forces this transaction to retry the query.
+    await tx.get(labRef);
+    const { docs: assignments } = await getActiveLabAssignments(labId, asprakUid);
+    for (const assignment of assignments) {
+      tx.update(assignment.ref, {
+        active: false,
+        updatedAt: serverTimestamp(),
+        updatedBy: actor.uid,
+      });
+    }
 
-  await batch.commit();
+    tx.update(labRef, {
+      asprakUids: arrayRemove(asprakUid),
+      updatedAt: serverTimestamp(),
+      updatedBy: actor.uid,
+    });
+  });
 }

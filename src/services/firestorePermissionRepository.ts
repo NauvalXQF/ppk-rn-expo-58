@@ -216,11 +216,11 @@ export const firestorePermissionRepository: PermissionRepository = {
       const db = getFirebaseDb();
       const colRef = collection(db, KOLEKSI_LEAVE_REQUESTS);
 
-      if (options?.classIds) {
-        const allowedClassIds = Array.from(
-          new Set(options.classIds.map((id) => id.trim()).filter(Boolean)),
-        );
-        if (allowedClassIds.length === 0) {
+      const scopes = options?.sessionScopes ?? (options?.classIds
+        ? [...new Set(options.classIds.map((id) => id.trim()).filter(Boolean))].map((classId) => ({ id: '', classId }))
+        : undefined);
+      if (scopes) {
+        if (scopes.length === 0) {
           onData([]);
           return () => {};
         }
@@ -236,9 +236,10 @@ export const firestorePermissionRepository: PermissionRepository = {
           onData(sortLeaveRequestsNewestFirst(Array.from(deduped.values())));
         };
 
-        const unsubs = allowedClassIds.map((classId) =>
+        const unsubs = scopes.map(({ id, classId }) =>
           onSnapshot(
-            query(colRef, where('classId', '==', classId)),
+            id ? query(colRef, where('classId', '==', classId), where('sessionId', '==', id))
+              : query(colRef, where('classId', '==', classId)),
             (snapshot) => {
               const list: LeaveRequest[] = snapshot.docs.map((docSnap) =>
                 fromFirestoreLeaveRequestDoc(
@@ -246,7 +247,7 @@ export const firestorePermissionRepository: PermissionRepository = {
                   docSnap.data() as Record<string, unknown>,
                 ),
               );
-              byClass.set(classId, list);
+              byClass.set(id || classId, list);
               emitMerged();
             },
             (error) => {

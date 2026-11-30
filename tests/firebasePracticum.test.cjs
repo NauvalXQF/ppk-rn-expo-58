@@ -226,8 +226,9 @@ test('registration retains leading-zero NIM and ignores subsequent attempts to r
 
 test('assistant session lifecycle preserves relations, audit history and archived data', async () => {
   const { docs, service } = setup({
-    'classes/kelas-a': { archived: false },
-    'schedules/jadwal-a': { classId: 'kelas-a', archived: false },
+    'classes/kelas-a': { archived: false, praktikumId: 'praktikum-ppk', labId: 'kelas-a' },
+    'laboratories/kelas-a': { courseId: 'praktikum-ppk', aktif: true },
+    'schedules/jadwal-a': { classId: 'kelas-a', labId: 'kelas-a', archived: false },
   });
   await assert.rejects(() => service.saveSessionToFirestore(praktikan, inputSesi), /asisten/i);
   const { id } = await service.saveSessionToFirestore(asisten, { ...inputSesi, scheduleId: undefined });
@@ -258,8 +259,9 @@ test('assistant session lifecycle preserves relations, audit history and archive
 
 test('session service rejects manual past and invalid dates while preserving old metadata edits', async () => {
   const { service, docs } = setup({
-    'classes/kelas-a': {},
-    'schedules/jadwal-a': { classId: 'kelas-a' },
+    'classes/kelas-a': { praktikumId: 'praktikum-ppk' },
+    'laboratories/lab-a': { courseId: 'praktikum-ppk', aktif: true },
+    'schedules/jadwal-a': { classId: 'kelas-a', labId: 'lab-a' },
   });
   await assert.rejects(() => service.saveSessionToFirestore(asisten, { ...inputSesi, tanggal: wibDay(-1) }), /sebelum hari ini/);
   await assert.rejects(() => service.saveSessionToFirestore(asisten, { ...inputSesi, tanggal: '2099-02-31' }), /kalender yang valid/);
@@ -305,6 +307,7 @@ test('calendar minimum and session date switch at 00:00 WIB for dates with expli
 test('session creation resolves a schedule pinned to the class laboratory in manual room mode', async () => {
   const { docs, service } = setup({
     'classes/kelas-a': { praktikumId: 'praktikum-ppk', labId: 'kelas-a' },
+    'laboratories/kelas-a': { courseId: 'praktikum-ppk', aktif: true },
     'schedules/jadwal-other': { classId: 'kelas-a', labId: 'other' },
     'schedules/jadwal-a': { classId: 'kelas-a', labId: 'kelas-a' },
   });
@@ -315,8 +318,10 @@ test('session creation resolves a schedule pinned to the class laboratory in man
 
 test('schedule and session CRUD persist and map labId and geofence snapshot metadata', async () => {
   const { docs, service, emit } = setup({
-    'classes/kelas-a': { archived: false },
+    'classes/kelas-a': { archived: false, praktikumId: 'praktikum-ppk', labId: 'lab-bd' },
     'schedules/jadwal-a': { classId: 'kelas-a', archived: false },
+    'laboratories/lab-bd': { courseId: 'praktikum-ppk', aktif: true },
+    'laboratories/lab-jar': { courseId: 'praktikum-ppk', aktif: true },
   }, async (uid, body) => {
     assert.equal(uid, asisten.id);
     assert.equal(body.action, 'save');
@@ -368,15 +373,51 @@ test('schedule and session CRUD persist and map labId and geofence snapshot meta
   const updatedSession = await service.saveSessionToFirestore(asisten, {
     ...inputSesi,
     id: createdSession.id,
-    ruang: 'Lab Jaringan',
-    labId: 'lab-jar',
-    labNama: 'Lab Jaringan',
+    ruang: 'Lab Basis Data Baru',
+    labId: 'lab-bd',
+    labNama: 'Lab Basis Data Baru',
     labCoordinates: { latitude: -7.053, longitude: 110.441 },
     radiusMeters: 35,
   });
-  assert.equal(updatedSession.labId, 'lab-jar');
-  assert.equal(docs.get('sessions/' + createdSession.id).labId, 'lab-jar');
+  assert.equal(updatedSession.labId, 'lab-bd');
+  assert.equal(docs.get('sessions/' + createdSession.id).labId, 'lab-bd');
   assert.equal(docs.get('sessions/' + createdSession.id).radiusMeters, 35);
+  await assert.rejects(service.saveSessionToFirestore(asisten, { ...inputSesi,
+    id: createdSession.id, labId: 'lab-jar' }), /sesuai dengan jadwal/);
+});
+
+test('an Asprak creates a session for a different class ID only in the assigned active lab', async () => {
+  const actor = { id: 'asprak', peran: 'asprak', assignedLabIds: ['lab-new'] };
+  const { docs, service } = setup({
+    'classes/kelas-a': { praktikumId: 'course-a', labId: 'old-lab' },
+    'schedules/jadwal-a': { classId: 'kelas-a', labId: 'lab-new', praktikumId: 'course-a' },
+    'laboratories/lab-new': { courseId: 'course-a', aktif: true },
+    'labAssignments/lab-new_asprak': { active: true, uid: actor.id, labId: 'lab-new', courseId: 'course-a' },
+  });
+  const input = { ...inputSesi, scheduleId: undefined, labId: 'lab-new' };
+  const saved = await service.saveSessionToFirestore(actor, input);
+  assert.equal(saved.labId, 'lab-new');
+  assert.equal(saved.kelasId, 'kelas-a');
+  assert.equal(saved.scheduleId, 'jadwal-a');
+  docs.get('labAssignments/lab-new_asprak').active = false;
+  await assert.rejects(() => service.saveSessionToFirestore(actor, input), /di luar penugasan/);
+  docs.get('laboratories/lab-new').aktif = false;
+  await assert.rejects(() => service.saveSessionToFirestore(asisten, input), /laboratorium aktif/);
+});
+
+test('a legacy schedule selected by ID resolves its verified class lab without treating the class ID as a lab ID', async () => {
+  const actor = { id: 'asprak', peran: 'asprak', assignedLabIds: ['physical-lab'] };
+  const { docs, service } = setup({
+    'classes/kelas-a': { praktikumId: 'course-a', labId: 'physical-lab' },
+    'schedules/jadwal-a': { classId: 'kelas-a', praktikumId: 'course-a' },
+    'laboratories/physical-lab': { courseId: 'course-a', aktif: true },
+    'labAssignments/physical-lab_asprak': { active: true, uid: actor.id, labId: 'physical-lab' },
+  });
+  const saved = await service.saveSessionToFirestore(actor, { ...inputSesi, labId: 'physical-lab' });
+  assert.equal(saved.labId, 'physical-lab');
+  assert.equal(saved.scheduleId, 'jadwal-a');
+  delete docs.get('classes/kelas-a').labId;
+  await assert.rejects(service.saveSessionToFirestore(actor, inputSesi), /laboratorium.*jadwal aktif/);
 });
 
 test('praktikan listener enforces single canonical class when duplicate active memberships exist', () => {
@@ -432,16 +473,27 @@ test('cleanup-firestore script plans dummy archival and single-class deduplicati
   assert.deepEqual(scopedPlan.duplicateActions.map((d) => d.id), ['kelas-b_uid-rey']);
 });
 
-test('firestore.rules allows lab fields in both editSesiValid branches', () => {
+test('firestore.rules whitelists the physical lab fields and separates time validation from metadata edits', () => {
   const rulesText = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
-  const editMatch = rulesText.match(/function editSesiValid\(\)\s*\{[\s\S]*?\n\s{6}\}/);
+  const editMatch = rulesText.match(/function editSesiValid\(kelas\)\s*\{[\s\S]*?\n\s{6}\}/);
   assert.ok(editMatch, 'editSesiValid function must exist');
   const body = editMatch[0];
-  const whitelists = body.match(/hanyaFieldBerubah\(\[[\s\S]*?\]\)/g) || [];
-  assert.equal(whitelists.length, 2);
+  const whitelists = body.match(/changes\.hasOnly\(\[[\s\S]*?\]\)/g) || [];
+  assert.equal(whitelists.length, 1);
+  assert.match(body, /!timeChanged.*\|\|/);
   for (const wl of whitelists) {
     assert.ok(wl.includes("'labId'"), `Missing labId in ${wl}`);
     assert.ok(wl.includes("'labCoordinates'"), `Missing labCoordinates in ${wl}`);
     assert.ok(wl.includes("'radiusMeters'"), `Missing radiusMeters in ${wl}`);
+  }
+});
+
+test('remote initial state excludes demo records while local state uses the dummy seed', () => {
+  const source = fs.readFileSync(path.resolve('src/store/app-context.tsx'), 'utf8');
+  assert.match(source, /useReducer\(appReducer, isRemote \? remoteInitialState : initialState\)/);
+  const remote = source.match(/const remoteInitialState: AppState = \{([\s\S]*?)\n\};/);
+  assert.ok(remote);
+  for (const collection of ['pengguna', 'kelas', 'jadwal', 'sesi', 'presensi']) {
+    assert.match(remote[1], new RegExp(collection + ': \\[\\]'));
   }
 });
