@@ -12,6 +12,7 @@ import {
 } from 'react';
 
 import { initialState } from '@/data/dummy';
+import { postSchedule } from '@/services/scheduleApi';
 import {
   subscribeAttendancesRealtime,
   submitAttendanceToFirestore,
@@ -101,12 +102,24 @@ function isSamePengguna(a: Pengguna | null, b: Pengguna): boolean {
   return false;
 }
 
-function canActOnClassInReducer(user: Pengguna | null, kelasId: string): boolean {
+function canActOnSlotInReducer(user: Pengguna | null, slot: { kelasId: string; labId?: string }): boolean {
   if (!isStaffUser(user)) return false;
   if (user.peran === 'asprak' && Array.isArray(user.assignedLabIds)) {
-    return user.assignedLabIds.includes(kelasId);
+    return user.assignedLabIds.includes(slot.labId ?? slot.kelasId);
   }
   return true;
+}
+
+function notificationAudience(actor: Pengguna | null, isRemote: boolean, fallbackMembers: Praktikan[]) {
+  return {
+    fallbackMembers,
+    ...(isRemote && actor?.peran === 'asprak' ? {
+      resolveClassMemberUids: async (classId: string) => {
+        const { members } = await postSchedule(actor.id, { action: 'classes' });
+        return [...new Set(members.filter((item) => item.kelasId === classId).map((item) => item.id))];
+      },
+    } : {}),
+  };
 }
 
 export function appReducer(state: AppState, action: AppAction): AppState {
@@ -165,7 +178,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case 'TUTUP_SESI': {
       const sesi = state.sesi.find((s) => s.id === action.sesiId);
       const buka = action.type === 'BUKA_SESI';
-      if (!sesi || !canActOnClassInReducer(state.currentUser, sesi.kelasId)) {
+      if (!sesi || !canActOnSlotInReducer(state.currentUser, sesi)) {
         return state;
       }
       if (sesi.status !== (buka ? 'dijadwalkan' : 'dibuka')) return state;
@@ -288,7 +301,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       };
     }
     case 'TAMBAH_JADWAL': {
-      if (!canActOnClassInReducer(state.currentUser, action.jadwal.kelasId)) {
+      if (!canActOnSlotInReducer(state.currentUser, action.jadwal)) {
         return state;
       }
       const currentJadwal = state.jadwal ?? DEFAULT_SCHEDULES;
@@ -296,7 +309,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, jadwal: [...currentJadwal, action.jadwal] };
     }
     case 'UBAH_JADWAL': {
-      if (!canActOnClassInReducer(state.currentUser, action.jadwal.kelasId)) {
+      const previous = state.jadwal?.find((item) => item.id === action.jadwal.id);
+      if (!previous || !canActOnSlotInReducer(state.currentUser, previous) || !canActOnSlotInReducer(state.currentUser, action.jadwal)) {
         return state;
       }
       const currentJadwal = state.jadwal ?? DEFAULT_SCHEDULES;
@@ -310,7 +324,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case 'HAPUS_JADWAL': {
       const currentJadwal = state.jadwal ?? DEFAULT_SCHEDULES;
       const target = currentJadwal.find((j) => j.id === action.jadwalId);
-      if (target && !canActOnClassInReducer(state.currentUser, target.kelasId)) {
+      if (target && !canActOnSlotInReducer(state.currentUser, target)) {
         return state;
       }
       if (!isStaffUser(state.currentUser)) return state;
@@ -320,7 +334,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       };
     }
     case 'TAMBAH_SESI': {
-      if (!canActOnClassInReducer(state.currentUser, action.sesi.kelasId)) {
+      if (!canActOnSlotInReducer(state.currentUser, action.sesi)) {
         return state;
       }
       if (!action.sesi.topik.trim() || !action.sesi.ruang.trim()) return state;
@@ -328,7 +342,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, sesi: [...state.sesi, action.sesi] };
     }
     case 'UBAH_SESI': {
-      if (!canActOnClassInReducer(state.currentUser, action.sesi.kelasId)) {
+      const previous = state.sesi.find((item) => item.id === action.sesi.id);
+      if (!previous || !canActOnSlotInReducer(state.currentUser, previous) || !canActOnSlotInReducer(state.currentUser, action.sesi)) {
         return state;
       }
       if (!action.sesi.topik.trim() || !action.sesi.ruang.trim()) return state;
@@ -339,7 +354,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
     case 'HAPUS_SESI': {
       const target = state.sesi.find((s) => s.id === action.sesiId);
-      if (target && !canActOnClassInReducer(state.currentUser, target.kelasId)) {
+      if (target && !canActOnSlotInReducer(state.currentUser, target)) {
         return state;
       }
       if (!isStaffUser(state.currentUser)) return state;
@@ -451,6 +466,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [schedulingLabs, setSchedulingLabs] = useState<{ uid: string; ids: string[] }>();
+  const [historicalLeaveScopes, setHistoricalLeaveScopes] = useState<{ uid: string; scopes: { id: string; classId: string; labId: string }[] }>();
   const currentUserRef = useRef(state.currentUser);
   const stateRef = useRef(state);
 
@@ -464,10 +480,6 @@ export function AppProvider({ children }: PropsWithChildren) {
   // Real-time listener Firestore untuk kelas, peserta, jadwal, dan sesi
   const currentUserId = state.currentUser?.id;
   const currentUserRole = state.currentUser?.peran;
-  const assignedLabsKey =
-    state.currentUser?.peran === 'asprak'
-      ? (state.currentUser.assignedLabIds ?? []).slice().sort().join(',')
-      : '';
 
   useEffect(() => {
     const activeUser = currentUserRef.current;
@@ -515,6 +527,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       onSessions: (sesi) => {
         rawDispatch({ type: 'SYNC_FIRESTORE', payload: { sesi } });
       },
+      onLeaveScopes: (scopes) => setHistoricalLeaveScopes({ uid: activeUser.id, scopes }),
       onAssignedLabs: (labIds, schedulingLabIds) => {
         const cur = currentUserRef.current;
         if (cur?.peran === 'asprak' && cur.id === currentUserId) {
@@ -539,6 +552,15 @@ export function AppProvider({ children }: PropsWithChildren) {
   const managedLeaveClassesKey = state.currentUser?.peran === 'aslab'
     ? JSON.stringify(state.kelas.map((kelas) => kelas.id).sort())
     : '[]';
+  const assignedLabs = state.currentUser?.peran === 'asprak' ? state.currentUser.assignedLabIds : undefined;
+  const history = historicalLeaveScopes?.uid === currentUserId ? historicalLeaveScopes?.scopes ?? [] : [];
+  const assignedLeaveSessionsKey = assignedLabs?.length
+    ? JSON.stringify([...new Map([
+      ...history.filter((scope) => assignedLabs.includes(scope.labId)).map(({ id, classId }) => ({ id, classId })),
+      ...state.sesi.filter((sesi) => sesi.labId && assignedLabs.includes(sesi.labId))
+        .map((sesi) => ({ id: sesi.id, classId: sesi.kelasId })),
+    ].map((scope) => [scope.id, scope])).values()].sort((a, b) => a.id.localeCompare(b.id)))
+    : '[]';
 
   useEffect(() => {
     const activeUser = currentUserRef.current;
@@ -546,7 +568,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     const actor = mapPenggunaToPermissionActor(activeUser);
     if (!actor) return;
     if (actor.role === 'aslab') actor.classIds = JSON.parse(managedLeaveClassesKey) as string[];
-    if (actor.role === 'asprak') actor.assignedLabIds = assignedLabsKey.split(',').filter(Boolean);
+    if (actor.role === 'asprak') actor.sessionScopes = JSON.parse(assignedLeaveSessionsKey);
     rawDispatch({ type: 'SYNC_FIRESTORE', payload: { approvedLeaves: [], leaveRequests: undefined } });
 
     const onData = (requests: LeaveRequest[]) => {
@@ -564,7 +586,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     const repository = getActivePermissionRepository();
     const subscribe = actor.role === 'praktikan' ? subscribePraktikanLeaves : subscribeAsistenLeaves;
     return subscribe(actor, onData, onError, repository);
-  }, [isRemote, currentUserId, currentUserRole, assignedLabsKey, managedLeaveClassesKey]);
+  }, [isRemote, currentUserId, currentUserRole, assignedLeaveSessionsKey, managedLeaveClassesKey]);
 
   // Real-time listener Firestore untuk subcollection presensi per sesi
   const sessionIdsKey = useMemo(
@@ -633,7 +655,7 @@ export function AppProvider({ children }: PropsWithChildren) {
               labNama: targetSesi.labNama,
               ruang: targetSesi.ruang,
             },
-            { fallbackMembers },
+            notificationAudience(state.currentUser, isRemote, fallbackMembers),
           ).catch(() => {});
         }
       });
@@ -784,12 +806,12 @@ export function AppProvider({ children }: PropsWithChildren) {
               ruang: saved.ruang,
               waktu: `${saved.hari}, ${saved.jamMulai}-${saved.jamSelesai}`,
             },
-            { fallbackMembers },
+            notificationAudience(state.currentUser, isRemote, fallbackMembers),
           ).catch(() => {});
         }
         return saved;
       }),
-    [runAsync, state.currentUser, state.kelas, state.pengguna],
+    [isRemote, runAsync, state.currentUser, state.kelas, state.pengguna],
   );
 
   const hapusJadwal = useCallback(
@@ -851,7 +873,7 @@ export function AppProvider({ children }: PropsWithChildren) {
               ruang: saved.ruang,
               waktu: `${saved.tanggal} ${saved.jamMulai}-${saved.jamSelesai}`,
             },
-            { fallbackMembers },
+            notificationAudience(state.currentUser, isRemote, fallbackMembers),
           ).catch(() => {});
         }
         return saved;
@@ -913,7 +935,7 @@ export function AppProvider({ children }: PropsWithChildren) {
                 labNama: targetSesi.labNama,
                 ruang: targetSesi.ruang,
               },
-              { fallbackMembers },
+              notificationAudience(actor, true, fallbackMembers),
             ).catch(() => {});
           })
           .catch((err: unknown) =>

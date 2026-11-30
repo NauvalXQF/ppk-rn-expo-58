@@ -20,6 +20,7 @@ export interface PermissionActor {
   classIds?: string[];
   /** Daftar ID lab/kelas yang menjadi tanggung jawab Asprak (Sprint 4 · SRS-03). */
   assignedLabIds?: string[];
+  sessionScopes?: { id: string; classId: string }[];
 }
 
 export interface LeaveSessionOption {

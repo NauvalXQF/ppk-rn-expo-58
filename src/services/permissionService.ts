@@ -75,7 +75,7 @@ export interface PermissionRepository {
   subscribeAllForAsisten(
     onData: (requests: LeaveRequest[]) => void,
     onError?: (error: Error) => void,
-    options?: { classIds?: string[] },
+    options?: { classIds?: string[]; sessionScopes?: PermissionActor['sessionScopes'] },
   ): () => void;
 }
 
@@ -140,6 +140,10 @@ export function filterLeavesForActor(
   requests: LeaveRequest[],
 ): LeaveRequest[] {
   if (actor.role !== 'asprak' && actor.role !== 'aslab') return requests;
+  if (actor.role === 'asprak' && actor.sessionScopes) {
+    const sessions = new Map(actor.sessionScopes.map(({ id, classId }) => [id, classId]));
+    return requests.filter((item) => sessions.get(item.sessionId) === item.classId);
+  }
   const allowedLabIds = new Set(
     ((actor.role === 'aslab' ? actor.classIds : actor.assignedLabIds) ?? []).map((id) => id.trim()).filter(Boolean),
   );
@@ -655,6 +659,12 @@ export function subscribeAsistenLeaves(
       ),
     );
     return () => {};
+  }
+
+  if (actor.role === 'asprak' && actor.sessionScopes) {
+    return repository.subscribeAllForAsisten(
+      (items) => onData(filterLeavesForActor(actor, items)), onError, { sessionScopes: actor.sessionScopes },
+    );
   }
 
   if (actor.role === 'asprak' || actor.role === 'aslab') {

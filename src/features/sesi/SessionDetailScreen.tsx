@@ -26,6 +26,7 @@ import {
   DEFAULT_LATE_FINE_AMOUNT,
 } from '@/types/fine';
 import { evaluateSessionScheduleWindow, formatJam, formatTanggal } from '@/utils/date';
+import { backOrReplace } from '@/utils/navigation';
 import { isStaffUser, LABEL_STATUS } from '@/types/models';
 import { AppButton } from '@/components/ui/AppButton';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -85,7 +86,7 @@ export function SessionDetailScreen({ sesiId }: SessionDetailScreenProps) {
   if (
     user?.peran === 'asprak' &&
     Array.isArray(user.assignedLabIds) &&
-    !user.assignedLabIds.includes(sesi.kelasId)
+    !user.assignedLabIds.includes(sesi.labId ?? sesi.kelasId)
   ) {
     return (
       <ScreenContainer hasTabBar={false}>
@@ -156,7 +157,7 @@ export function SessionDetailScreen({ sesiId }: SessionDetailScreenProps) {
             <View style={styles.topActions}>
               <IconButton
                 accessibilityLabel="Kembali"
-                onPress={() => router.back()}
+                onPress={() => backOrReplace('/(tabs)/jadwal')}
               >
                 <AppIcon name="chevron-left" size={20} color={Colors.text} />
               </IconButton>

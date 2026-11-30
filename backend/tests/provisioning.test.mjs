@@ -86,7 +86,7 @@ test('scope validation distinguishes scoped state and treats foreign resources a
       } };
     },
   });
-  const validate = () => store.validateScope('course', 'lab');
+  const validate = () => store.validateScope('course', 'lab', 'class');
   assert.equal(await validate(), 'COURSE_NOT_FOUND');
   docs.set('courses/course', { aktif: false });
   assert.equal(await validate(), 'COURSE_INACTIVE');
@@ -97,14 +97,17 @@ test('scope validation distinguishes scoped state and treats foreign resources a
   docs.set('laboratories/lab', { aktif: false, courseId: 'course' });
   assert.equal(await validate(), 'LAB_INACTIVE');
   docs.set('laboratories/lab', { aktif: true, courseId: 'course' });
+  assert.equal(await store.validateScope('course', 'lab'), undefined);
   assert.equal(await validate(), 'CLASS_UNAVAILABLE');
-  docs.set('classes/lab', { praktikumId: 'outside', archived: true });
+  docs.set('classes/class', { praktikumId: 'outside', archived: true });
   assert.equal(await validate(), 'CLASS_UNAVAILABLE');
-  docs.set('classes/lab', { praktikumId: 'course', labId: 'wrong-lab' });
+  docs.set('classes/class', { praktikumId: 'course', labId: 'old-lab' });
+  assert.equal(await validate(), undefined);
+  docs.set('classes/class', { praktikumId: 'course', aktif: false });
   assert.equal(await validate(), 'CLASS_INVALID');
-  docs.set('classes/lab', { praktikumId: 'course', labId: 'lab', archived: true });
+  docs.set('classes/class', { praktikumId: 'course', archived: true });
   assert.equal(await validate(), 'CLASS_INVALID');
-  docs.set('classes/lab', { praktikumId: 'course', labId: 'lab', aktif: true });
+  docs.set('classes/class', { praktikumId: 'course', aktif: true });
   assert.equal(await validate(), undefined);
 });
 

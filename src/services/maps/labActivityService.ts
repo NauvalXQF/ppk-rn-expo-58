@@ -9,6 +9,7 @@ import {
 } from 'firebase/firestore';
 import { getFirebaseDb } from '@/config/firebase';
 import { toStatusSesi } from '@/services/practicumService';
+import { postSchedule } from '@/services/scheduleApi';
 import {
   isClockTime,
   parseActivityTime,
@@ -115,24 +116,28 @@ export function subscribeAssignedLabIds(
   onChange: (labIds: string[] | undefined) => void,
   onError: (error: Error) => void,
 ) {
-  return onSnapshot(
+  let request = 0;
+  const unsubscribe = onSnapshot(
     query(collection(getFirebaseDb(), 'labAssignments'), where('uid', '==', uid)),
     { includeMetadataChanges: true },
     (snapshot) => {
+      const current = ++request;
       if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) {
         onChange(undefined);
         return;
       }
-      const ids = snapshot.docs.flatMap((item) => {
-        const data = item.data();
-        const labId = documentId(data.labId ?? data.classId);
-        return labId && data.active === true && data.uid === uid && item.id === `${labId}_${uid}`
-          ? [labId] : [];
-      });
-      onChange([...new Set(ids)].sort());
+      if (!snapshot.docs.some((item) => item.data().active === true)) {
+        onChange([]);
+        return;
+      }
+      onChange(undefined);
+      void postSchedule(uid, { action: 'classes' }).then((catalog) => {
+        if (current === request) onChange(catalog.labIds);
+      }).catch((error) => { if (current === request) onError(error); });
     },
     onError,
   );
+  return () => { request++; unsubscribe(); };
 }
 
 interface ActivitySnapshot<T> {
@@ -148,19 +153,28 @@ export function subscribeLabActivity(
     onClasses: (snapshot: ActivitySnapshot<LabClass>) => void;
     onError: (error: Error) => void;
   },
+  scopeField: 'classId' | 'labId' = 'classId',
+  asprakUid?: string,
 ) {
   const db = getFirebaseDb();
   const options = { includeMetadataChanges: true };
   const sessions = collection(db, 'sessions');
   const schedules = collection(db, 'schedules');
   const classes = collection(db, 'classes');
+  let active = true;
+  let currentSessions: ActivitySnapshot<LabSession> = { items: [], fromCache: true };
+  const legacySessions = new Map<string, LabSession>();
+  const emitSessions = () => callbacks.onSessions({
+    items: [...currentSessions.items, ...legacySessions.values()], fromCache: currentSessions.fromCache,
+  });
   const subscriptions = [
-    onSnapshot(classId ? query(sessions, where('classId', '==', classId)) : sessions,
-      options, (snapshot) => callbacks.onSessions({
-        items: snapshot.docs.flatMap((item) => readSession(item.id, item.data()) ?? []),
-        fromCache: snapshot.metadata.fromCache,
-      }), callbacks.onError),
-    onSnapshot(classId ? query(schedules, where('classId', '==', classId)) : schedules,
+    onSnapshot(classId ? query(sessions, where(scopeField, '==', classId)) : sessions,
+      options, (snapshot) => {
+        currentSessions = { items: snapshot.docs.flatMap((item) => readSession(item.id, item.data()) ?? []),
+          fromCache: snapshot.metadata.fromCache };
+        emitSessions();
+      }, callbacks.onError),
+    onSnapshot(classId ? query(schedules, where(scopeField, '==', classId)) : schedules,
       options, (snapshot) => callbacks.onSchedules({
         items: snapshot.docs.flatMap((item) => readSchedule(item.id, item.data()) ?? []),
         fromCache: snapshot.metadata.fromCache,
@@ -176,7 +190,22 @@ export function subscribeLabActivity(
     }];
   }
 
-  subscriptions.push(classId
+  if (scopeField === 'labId' && asprakUid) {
+    callbacks.onClasses({ items: [], fromCache: false });
+    void postSchedule(asprakUid, { action: 'classes' }).then((catalog) => {
+      if (!active) return;
+      callbacks.onClasses({ items: catalog.classes.map((item) => ({ id: item.id, name: item.nama, course: item.courseName })), fromCache: false });
+      for (const id of catalog.legacySessions.filter((id) => catalog.legacySessionLabs[id] === classId)) {
+        subscriptions.push(onSnapshot(doc(sessions, id), options, (snapshot) => {
+          const data = snapshot.data();
+          const session = data && !data.labId && readSession(snapshot.id, data);
+          if (session) legacySessions.set(id, session);
+          else legacySessions.delete(id);
+          emitSessions();
+        }, () => { legacySessions.delete(id); emitSessions(); }));
+      }
+    }).catch(() => {});
+  } else subscriptions.push(classId
     ? onSnapshot(doc(classes, classId), options, (snapshot) => callbacks.onClasses({
       items: readClass(snapshot.id, snapshot.data()),
       fromCache: snapshot.metadata.fromCache,
@@ -186,5 +215,8 @@ export function subscribeLabActivity(
       fromCache: snapshot.metadata.fromCache,
     }), callbacks.onError));
 
-  return () => subscriptions.forEach((unsubscribe) => unsubscribe());
+  return () => {
+    active = false;
+    subscriptions.forEach((unsubscribe) => unsubscribe());
+  };
 }

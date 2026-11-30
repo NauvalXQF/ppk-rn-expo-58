@@ -175,14 +175,6 @@ export async function saveLaboratory(
     createdBy: actor.uid,
     ...audit,
   });
-  batch.set(doc(db, 'classes', reference.id), {
-    id: reference.id,
-    nama: trimmedNama,
-    praktikumId: courseId,
-    labId: reference.id,
-    aktif: true,
-    ...audit,
-  });
   await batch.commit();
 }
 

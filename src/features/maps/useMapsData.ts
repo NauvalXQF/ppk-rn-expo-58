@@ -165,7 +165,7 @@ export function useMapsActivity(
             publish();
           },
           onError,
-        });
+        }, scope.viewer.isAsprakScope ? 'labId' : 'classId', scope.viewer.isAsprakScope ? scope.viewer.uid : undefined);
       } catch (error) {
         onError(error);
         return () => {};

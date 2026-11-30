@@ -1,6 +1,9 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
+const { readFileSync } = require('node:fs');
+const ts = require('typescript');
+const firestore = require('firebase/firestore');
 const { initializeApp, deleteApp } = require('firebase/app');
 const {
   collection, connectFirestoreEmulator, doc, getDocFromServer, getDocsFromServer, getFirestore, query, runTransaction, where,
@@ -8,6 +11,22 @@ const {
 } = require('firebase/firestore');
 
 const port = Number(process.env.PPK_RULES_EMULATOR_PORT);
+
+function loadAssignmentService(db, overrides = {}) {
+  const source = readFileSync('src/services/aslab/labAssignmentService.ts', 'utf8');
+  const code = ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+  } }).outputText;
+  const local = { exports: {} };
+  new Function('require', 'module', 'exports', code)((name) => {
+    if (name === 'firebase/firestore') return { ...firestore, ...overrides };
+    if (name === '@/config/firebase') return { getFirebaseDb: () => db };
+    if (name === '@/services/payments/paymentData') return {};
+    if (name === '@/services/authService') return {};
+    throw new Error(`Unexpected dependency: ${name}`);
+  }, local, local.exports);
+  return local.exports;
+}
 
 test('late attendance Firestore rules against the local emulator', {
   skip: !port && 'Set PPK_RULES_EMULATOR_PORT to a loopback emulator running firestore.rules',
@@ -58,7 +77,8 @@ test('late attendance Firestore rules against the local emulator', {
     batch.set(doc(admin, 'classMembers/' + classId + '_' + id), { uid: id, classId, active: true });
   }
   batch.set(doc(admin, 'users/assistant'), { uid: 'assistant', role: 'asprak' });
-  batch.set(doc(admin, 'labAssignments/' + classId + '_assistant'), { active: true });
+  batch.set(doc(admin, 'laboratories/' + classId), { courseId: 'course-test', aktif: true });
+  batch.set(doc(admin, 'labAssignments/' + classId + '_assistant'), { uid: 'assistant', labId: classId, active: true });
   await batch.commit();
 
   const attendance = (id, late, distance = 14) => ({
@@ -289,7 +309,7 @@ test('scoped Firestore writes against the local emulator', {
     await denied(setDoc(doc(aslab, 'classes', namespace + '-foreign-link'), { ...kelas, labId: foreignClass }));
     const foreignLabWithoutClass = namespace + '-other-foreign-lab';
     await setDoc(doc(admin, 'laboratories', foreignLabWithoutClass), { ...lab, courseId: foreignCourse });
-    await denied(setDoc(doc(aslab, 'classes', foreignLabWithoutClass), { nama: 'Kelas', praktikumId: courseId }));
+    await setDoc(doc(aslab, 'classes', foreignLabWithoutClass), { nama: 'Kelas', praktikumId: courseId });
     await denied(updateDoc(doc(aslab, 'laboratories', namespace + '-legacy'), { courseId }));
     await denied(setDoc(doc(aslab, 'laboratories', namespace + '-missing-course'), { ...lab, courseId: 'missing' }));
     // Existing catalog reads are intentionally available to signed-in users.
@@ -323,12 +343,18 @@ test('scoped Firestore writes against the local emulator', {
     await denied(createPair(student));
     await denied(createPair(anonymous));
     await assertAbsent();
+    const standaloneLab = labId + '-independent';
+    await setDoc(doc(aslab, 'laboratories', standaloneLab), { ...newLab, id: standaloneLab, ...timestamps() });
+    assert.equal((await getDocFromServer(doc(admin, 'classes', standaloneLab))).exists(), false);
+    await setDoc(doc(aslab, 'labAssignments', standaloneLab + '_' + asprakUid), {
+      uid: asprakUid, labId: standaloneLab, courseId: course, active: true,
+    });
     await createPair(aslab);
     assert.equal((await getDocFromServer(doc(admin, 'laboratories', labId))).data().courseId, course);
     assert.equal((await getDocFromServer(doc(admin, 'classes', labId))).data().praktikumId, course);
   });
 
-  await t.test('assignments use matching lab, class, course and deterministic ID', async () => {
+  await t.test('assignment creation stays deterministic and legacy revocation is limited to deactivation', async () => {
     await setDoc(doc(aslab, 'labAssignments', assignmentId), assignment);
     await updateDoc(doc(aslab, 'labAssignments', assignmentId), { active: false });
     await updateDoc(doc(aslab, 'labAssignments', assignmentId), { active: true });
@@ -337,6 +363,19 @@ test('scoped Firestore writes against the local emulator', {
     await denied(setDoc(doc(aslab, 'labAssignments', foreignClass + '_' + asprakUid), { ...assignment, labId: foreignClass }));
     await denied(setDoc(doc(aslab, 'labAssignments', classId + '_' + otherUid), { labId: classId, uid: otherUid, active: true }));
     await denied(updateDoc(doc(asprak, 'labAssignments', assignmentId), { active: false }));
+    const legacyRef = doc(admin, 'labAssignments', namespace + '-legacy-assignment');
+    await setDoc(legacyRef, { uid: asprakUid, classId, active: true });
+    const aslabRef = doc(aslab, 'labAssignments', legacyRef.id);
+    const revoke = { active: false, updatedAt: serverTimestamp(), updatedBy: aslabUid };
+    await denied(updateDoc(doc(asprak, 'labAssignments', legacyRef.id), revoke));
+    await denied(updateDoc(aslabRef, { ...revoke, uid: otherUid }));
+    await updateDoc(aslabRef, revoke);
+    await denied(updateDoc(aslabRef, { active: true }));
+    assert.equal((await getDocFromServer(doc(admin, 'labAssignments', assignmentId))).data().active, true);
+    const sparseId = `${classId}_${otherUid}`;
+    await setDoc(doc(admin, 'labAssignments', sparseId), { active: true });
+    await updateDoc(doc(aslab, 'labAssignments', sparseId), revoke);
+    assert.equal((await getDocFromServer(doc(admin, 'labAssignments', sparseId))).data().active, false);
   });
 
   await t.test('schedule mutations, including overlapping writes and coordination writes, require the backend', async () => {
@@ -386,6 +425,123 @@ test('scoped Firestore writes against the local emulator', {
     await denied(updateDoc(doc(aslab, sessionPath('matching-lab')), { labId: secondLabId, updatedAt: serverTimestamp() }));
   });
 
+  await t.test('Asprak can schedule and read by assigned lab across independent classes', async () => {
+    const newLabId = namespace + '-mn-lab';
+    const newSchedule = scheduleId + '-mn';
+    await setDoc(doc(aslab, 'laboratories', newLabId), lab);
+    await setDoc(doc(admin, 'schedules', newSchedule), { ...schedule, labId: newLabId });
+    const data = { ...session, labId: newLabId, scheduleId: newSchedule, ...timestamps() };
+    const path = sessionPath('mn');
+    await denied(setDoc(doc(asprak, path), data));
+    const ref = doc(aslab, 'labAssignments', `${newLabId}_${asprakUid}`);
+    await setDoc(ref, { ...assignment, labId: newLabId });
+    await setDoc(doc(asprak, path), data);
+    for (const name of ['sessions', 'schedules']) {
+      const results = await getDocsFromServer(query(collection(asprak, name), where('labId', '==', newLabId)));
+      assert.equal(results.size, 1);
+    }
+    const leavePath = `leaveRequests/${namespace}-mn_${studentUid}`;
+    await setDoc(doc(student, leavePath), {
+      uid: studentUid, sessionId: `${namespace}-mn`, classId, alasan: 'Sakit',
+      status: 'pending', reviewedBy: null, reviewedAt: null, ...timestamps(),
+    });
+    const leaves = query(collection(asprak, 'leaveRequests'),
+      where('classId', '==', classId), where('sessionId', '==', `${namespace}-mn`));
+    assert.equal((await getDocsFromServer(leaves)).size, 1);
+    await updateDoc(doc(aslab, path), { archived: true, updatedAt: serverTimestamp() });
+    assert.equal((await getDocsFromServer(leaves)).size, 1);
+    await updateDoc(doc(aslab, 'laboratories', newLabId), { aktif: false });
+    await denied(setDoc(doc(aslab, sessionPath('mn-inactive')), data));
+    await updateDoc(ref, { active: false, updatedAt: serverTimestamp(), updatedBy: aslabUid });
+    await denied(getDocFromServer(doc(asprak, path)));
+    await denied(getDocFromServer(doc(asprak, 'schedules', newSchedule)));
+    await denied(getDocFromServer(doc(asprak, leavePath)));
+    assert.equal((await getDocFromServer(doc(student, path))).data().classId, classId);
+  });
+
+  await t.test('session moves require source-lab authority and legacy reads require a verified class link', async () => {
+    const origin = namespace + '-outside-lab';
+    const linked = namespace + '-legacy-class';
+    const schedule = scheduleId + '-legacy-source';
+    await setDoc(doc(admin, 'laboratories', origin), lab);
+    await setDoc(doc(admin, 'classes', linked), { ...kelas, labId: classId });
+    const historical = { ...session, classId: linked, labId: origin, scheduleId: schedule, ...timestamps() };
+    await setDoc(doc(admin, 'schedules', schedule), { classId: linked, praktikumId: courseId });
+    const originSession = doc(admin, sessionPath('outside-source'));
+    await setDoc(originSession, historical);
+    await denied(updateDoc(doc(asprak, originSession.path), { labId: classId, updatedAt: serverTimestamp() }));
+    await updateDoc(doc(aslab, originSession.path), { labId: classId, updatedAt: serverTimestamp() });
+    await setDoc(doc(admin, sessionPath('verified-legacy')), { ...historical, labId: '', classId: linked });
+    assert.equal((await getDocFromServer(doc(asprak, sessionPath('verified-legacy')))).exists(), true);
+    const collision = namespace + '-collision';
+    await setDoc(doc(admin, 'laboratories', collision), lab);
+    await setDoc(doc(admin, 'labAssignments', `${collision}_${asprakUid}`), { ...assignment, labId: collision });
+    await setDoc(doc(admin, 'classes', collision), { nama: 'Kelas mata kuliah lain', praktikumId: foreignCourse });
+    await setDoc(doc(admin, sessionPath('unverified-collision')), { ...historical, labId: '', classId: collision });
+    await denied(getDocFromServer(doc(asprak, sessionPath('unverified-collision'))));
+  });
+
+  await t.test('Aslab transfers canonical and legacy Praktikan memberships within the selected course atomically', async () => {
+    const service = loadAssignmentService(aslab);
+    const actor = { uid: aslabUid, role: 'aslab' };
+    const destination = namespace + '-ppk-b';
+    await setDoc(doc(admin, 'classes', destination), { nama: 'PPK B', praktikumId: courseId, aktif: true });
+    for (const legacy of [false, true]) {
+      const uid = namespace + (legacy ? '-tes123-legacy' : '-tes123');
+      await setDoc(doc(admin, 'users', uid), { uid, role: 'praktikan' });
+      const sourceId = legacy ? `${uid}-old-id` : `${classId}_${uid}`;
+      const membership = { classId, uid, nama: 'tes123', nim: '123', active: true };
+      await setDoc(doc(admin, 'classMembers', sourceId), membership);
+      if (legacy) await denied(updateDoc(doc(aslab, 'classMembers', sourceId), {
+        active: false, transferredToClassId: destination, updatedAt: serverTimestamp(),
+      }));
+      await assert.rejects(service.transferPraktikan(actor, classId, foreignClass, { ...membership, id: sourceId }), /mata kuliah yang sama/);
+      await service.transferPraktikan(actor, classId, destination, { ...membership, id: sourceId });
+      assert.equal((await getDocFromServer(doc(admin, 'classMembers', sourceId))).data().active, false);
+      const target = (await getDocFromServer(doc(admin, 'classMembers', `${destination}_${uid}`))).data();
+      assert.deepEqual([target.uid, target.classId, target.active], [uid, destination, true]);
+    }
+  });
+
+  await t.test('legacy Asprak identity is listed and removal retries after a concurrent assignment write', async () => {
+    const uid = namespace + '-legacy-asprak';
+    const removalLab = namespace + '-removal-lab';
+    const otherLab = namespace + '-retained-lab';
+    const assignmentRef = doc(admin, 'labAssignments', `${removalLab}_${uid}`);
+    const legacyRef = doc(admin, 'labAssignments', `${namespace}-legacy-pair`);
+    const profile = { uid, nama: 'Asprak Uji', email: 'asprak@example.test', nip: '421', role: 'asprak' };
+    const actor = { uid: aslabUid, role: 'aslab' };
+    await setDoc(doc(admin, 'users', uid), profile);
+    await setDoc(doc(admin, 'laboratories', removalLab), { ...lab, asprakUids: [uid] });
+    await setDoc(doc(admin, 'laboratories', otherLab), { ...lab, asprakUids: [uid] });
+    await setDoc(doc(admin, 'labAssignments', `${otherLab}_${uid}`), { uid, labId: otherLab, courseId, active: true });
+    await setDoc(assignmentRef, { labId: removalLab, active: true });
+    const service = loadAssignmentService(aslab);
+    const listed = await service.fetchLabAspraks(removalLab);
+    assert.equal(listed[0]?.uid, uid);
+    await service.unassignAsprakFromLab(actor, removalLab, uid);
+    assert.equal((await getDocFromServer(assignmentRef)).data().active, false);
+    await setDoc(legacyRef, { labId: removalLab, uid, courseId, active: true });
+    let inserted = false;
+    const concurrent = loadAssignmentService(aslab, {
+      async getDocsFromServer(ref) {
+        const result = await getDocsFromServer(ref);
+        if (!inserted && result.docs.some((item) => item.id === legacyRef.id)) {
+          inserted = true;
+          await firestore.deleteDoc(assignmentRef);
+          await service.assignSingleAsprakToLab(actor, removalLab, courseId, profile);
+        }
+        return result;
+      },
+    });
+    await concurrent.unassignAsprakFromLab(actor, removalLab, uid);
+    assert.equal(inserted, true);
+    assert.equal((await getDocFromServer(assignmentRef)).data().active, false);
+    assert.equal((await getDocFromServer(legacyRef)).data().active, false);
+    assert.deepEqual((await getDocFromServer(doc(admin, 'laboratories', removalLab))).data().asprakUids, []);
+    assert.equal((await getDocFromServer(doc(admin, 'labAssignments', `${otherLab}_${uid}`))).data().active, true);
+  });
+
   await t.test('server rejects past or impossible dates and preserves historical session operations', async () => {
     const create = { ...session, ...timestamps() };
     await denied(setDoc(doc(aslab, sessionPath('yesterday')), { ...create, ...onDate(day(-1)) }));
@@ -427,7 +583,7 @@ test('scoped Firestore writes against the local emulator', {
     const alternateLab = namespace + '-assignment-other-lab';
     const alternateSchedule = namespace + '-assignment-schedule';
     const ref = doc(admin, 'labAssignments', ordinaryClass + '_' + asprakUid);
-    await setDoc(doc(admin, 'classes', ordinaryClass), { nama: 'Kelas lama', praktikumId: courseId });
+    await setDoc(doc(admin, 'classes', ordinaryClass), { nama: 'Kelas lama', praktikumId: courseId, labId: ordinaryClass });
     await setDoc(doc(admin, 'laboratories', ordinaryClass), lab);
     await setDoc(doc(admin, 'laboratories', alternateLab), lab);
     await setDoc(doc(admin, 'schedules', alternateSchedule), { ...schedule, classId: ordinaryClass });
@@ -442,9 +598,11 @@ test('scoped Firestore writes against the local emulator', {
     await denied(setDoc(doc(anonymous, path), { ...data, ...timestamps() }));
     await setDoc(doc(asprak, path), { ...data, ...timestamps() });
     await denied(updateDoc(doc(asprak, path), { labId: alternateLab, updatedAt: serverTimestamp() }));
-    await updateDoc(doc(aslab, path), { labId: alternateLab, updatedAt: serverTimestamp() });
+    await denied(updateDoc(doc(aslab, path), { labId: alternateLab, updatedAt: serverTimestamp() }));
+    await updateDoc(doc(admin, path), { labId: alternateLab });
     await denied(updateDoc(doc(asprak, path), { ...onDate(day(2)), updatedAt: serverTimestamp() }));
-    await updateDoc(doc(asprak, path), { topik: 'Metadata tetap sah', updatedAt: serverTimestamp() });
+    await denied(updateDoc(doc(asprak, path), { topik: 'Di luar lab penugasan', updatedAt: serverTimestamp() }));
+    await updateDoc(doc(aslab, path), { topik: 'Metadata tetap sah', updatedAt: serverTimestamp() });
   });
 
   await t.test('only authorized Aslab or Asprak can archive unopened or closed sessions', async () => {

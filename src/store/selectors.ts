@@ -162,7 +162,7 @@ export function selectJadwalUntukPengguna(state: AppState): Jadwal[] {
   if (user.peran === 'asprak') {
     const allowedLabs = new Set(user.assignedLabIds ?? []);
     if (allowedLabs.size === 0) return [];
-    return list.filter((j) => allowedLabs.has(j.kelasId));
+    return list.filter((j) => allowedLabs.has(j.labId ?? j.kelasId));
   }
   const classIds = getPraktikanClassIds(user);
   return list.filter((j) => classIds.includes(j.kelasId));
@@ -181,7 +181,7 @@ export function selectSesiUntukPengguna(state: AppState): Sesi[] {
     daftarSesi =
       allowedLabs.size === 0
         ? []
-        : state.sesi.filter((s) => allowedLabs.has(s.kelasId));
+        : state.sesi.filter((s) => allowedLabs.has(s.labId ?? s.kelasId));
   } else {
     const classIds = getPraktikanClassIds(user);
     daftarSesi = state.sesi.filter((s) => classIds.includes(s.kelasId));
