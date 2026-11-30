@@ -730,7 +730,50 @@ export async function assignSingleAsprakToLab(
   const batch = writeBatch(db);
   const assignmentId = `${labId}_${asprak.uid}`;
   const assignRef = doc(db, 'labAssignments', assignmentId);
-  const existing = await getDoc(assignRef);
+  const [existing, otherActiveSnap, labsWithAsprakSnap] = await Promise.all([
+    getDoc(assignRef),
+    getDocsFromServer(
+      query(
+        collection(db, 'labAssignments'),
+        where('uid', '==', asprak.uid),
+        where('active', '==', true),
+      ),
+    ),
+    getDocsFromServer(
+      query(
+        collection(db, 'laboratories'),
+        where('asprakUids', 'array-contains', asprak.uid),
+      ),
+    ),
+  ]);
+
+  const otherLabIds = new Set<string>();
+  for (const d of otherActiveSnap.docs) {
+    if (d.id === assignmentId) continue;
+    batch.update(d.ref, {
+      active: false,
+      updatedAt: serverTimestamp(),
+      updatedBy: actor.uid,
+    });
+    const prevLabId = d.data()?.labId;
+    if (typeof prevLabId === 'string' && prevLabId && prevLabId !== labId) {
+      otherLabIds.add(prevLabId);
+    }
+  }
+
+  for (const labDoc of labsWithAsprakSnap.docs) {
+    if (labDoc.id !== labId) {
+      otherLabIds.add(labDoc.id);
+    }
+  }
+
+  for (const prevLabId of otherLabIds) {
+    batch.update(doc(db, 'laboratories', prevLabId), {
+      asprakUids: arrayRemove(asprak.uid),
+      updatedAt: serverTimestamp(),
+      updatedBy: actor.uid,
+    });
+  }
 
   if (existing.exists()) {
     batch.update(assignRef, {
