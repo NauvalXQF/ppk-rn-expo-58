@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
 import { AppIcon } from '@/components/ui/AppIcon';
@@ -17,17 +17,48 @@ import { DotHeatmap } from '@/components/domain/DotHeatmap';
 import { ProgressBar } from '@/components/domain/ProgressBar';
 import { StatTile } from '@/components/domain/StatTile';
 import { NotificationBell } from '@/features/notifications/NotificationBell';
+import { requestPracticumApi } from '@/services/practicumApi';
+import { isFirebaseConfigured } from '@/services/practicumService';
+import type { RiwayatItem } from '@/types/models';
 
 export function KehadiranScreen() {
   const router = useRouter();
   const { state } = useApp();
   const user = state.currentUser;
+  const uid = user?.peran === 'praktikan' ? user.id : null;
+  const [history, setHistory] = useState<{ uid: string; items: RiwayatItem[]; error?: string }>();
+
+  useEffect(() => {
+    if (!uid || !isFirebaseConfigured()) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh(praktikanId: string) {
+      try {
+        const items = await requestPracticumApi<RiwayatItem[]>(praktikanId, 'attendance-history', undefined, controller.signal);
+        if (!Array.isArray(items)) throw new Error('Respons riwayat presensi tidak valid.');
+        if (!controller.signal.aborted) setHistory({ uid: praktikanId, items });
+      } catch {
+        if (!controller.signal.aborted) setHistory((previous) => ({
+          uid: praktikanId, items: previous?.uid === praktikanId ? previous.items : [],
+          error: 'Riwayat presensi lengkap belum dapat dimuat.',
+        }));
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(() => void refresh(praktikanId), 30_000);
+      }
+    }
+    void refresh(uid);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [uid, state.presensi.length]);
 
   if (!user || user.peran !== 'praktikan') {
     return null;
   }
 
-  const riwayat = selectRiwayatPraktikan(state, user.id);
+  const ownedHistory = history?.uid === user.id ? history : undefined;
+  const riwayat = selectRiwayatPraktikan(state, user.id, undefined, ownedHistory?.items);
   const hadirCount = riwayat.filter((r) => r.status === 'hadir').length;
   const izinCount = riwayat.filter((r) => r.status === 'izin').length;
   const totalSesi = riwayat.length;
@@ -50,7 +81,8 @@ export function KehadiranScreen() {
     .join(', ');
 
   const activeSession = riwayat.find((r) => r.status === 'belum-presensi');
-  const highlightSession = activeSession ?? riwayat[0];
+  const highlightSession = activeSession ?? riwayat.find((row) =>
+    !row.archived && kelasIds.includes(row.sesi.kelasId) && state.sesi.some((sesi) => sesi.id === row.sesi.id));
 
   const leaveBySessionId = new Map(
     (state.leaveRequests ?? [])
@@ -286,6 +318,7 @@ export function KehadiranScreen() {
         title="Riwayat Kehadiran"
         rightText={`${riwayat.length} sesi`}
       />
+      {ownedHistory?.error ? <AppText variant="caption" color={Colors.warning}>{ownedHistory.error}</AppText> : null}
 
       {riwayat.length === 0 ? (
         <EmptyState
@@ -302,10 +335,12 @@ export function KehadiranScreen() {
             const kelas = state.kelas.find((k) => k.id === item.sesi.kelasId);
             const statusInfo = getStatusInfo(item);
             const formattedDate = formatTanggal(item.sesi.tanggal);
+            const previousClass = !kelasIds.includes(item.sesi.kelasId);
+            const canOpen = !item.archived && !previousClass && state.sesi.some((sesi) => sesi.id === item.sesi.id);
 
             return (
               <AppCard
-                onPress={() => router.push(`/sesi/${item.sesi.id}`)}
+                onPress={canOpen ? () => router.push(`/sesi/${item.sesi.id}`) : undefined}
                 style={styles.historyCard}
               >
                 <View style={styles.historyTop}>
@@ -324,9 +359,14 @@ export function KehadiranScreen() {
                   </View>
                 </View>
                 <Text style={styles.metaText}>
-                  {formattedDate} · {kelas?.nama ?? item.sesi.kelasId} ·{' '}
+                  {formattedDate} · {item.className ?? kelas?.nama ?? item.sesi.kelasId} ·{' '}
                   {item.sesi.ruang}
                 </Text>
+                {previousClass || item.archived ? (
+                  <Text style={styles.metaText}>
+                    {[previousClass ? 'Kelas sebelumnya' : null, item.archived ? 'Sesi diarsipkan' : null].filter(Boolean).join(' · ')}
+                  </Text>
+                ) : null}
               </AppCard>
             );
           }}

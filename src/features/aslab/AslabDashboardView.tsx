@@ -31,6 +31,7 @@ export interface AslabDashboardViewProps {
   period: PeriodFilter;
   onChangePeriod: (period: PeriodFilter) => void;
   referenceDate?: Date;
+  memberError?: boolean;
 }
 
 interface KpiCardProps {
@@ -76,6 +77,7 @@ export function AslabDashboardView({
   period,
   onChangePeriod,
   referenceDate = new Date(),
+  memberError,
 }: AslabDashboardViewProps) {
   const router = useRouter();
   const [subTab, setSubTab] = useState<'kegiatan' | 'keuangan'>('kegiatan');
@@ -193,7 +195,7 @@ export function AslabDashboardView({
         <KpiCard
           icon="users"
           label="Praktikan"
-          value={metrics.totalPraktikan}
+          value={memberError ? '—' : metrics.totalPraktikan}
           badgeText="Terdaftar"
           badgeBg={Colors.successSoft}
           badgeColor={Colors.success}
@@ -399,7 +401,7 @@ export function AslabDashboardView({
                   <View style={styles.labDetailRow}>
                     <Text style={styles.labDetailKey}>Anggota Lab</Text>
                     <Text style={styles.labDetailVal}>
-                      {totalPraktikan} Praktikan · {totalAsprak} Asprak
+                      {memberError ? 'Data Praktikan tidak tersedia' : `${totalPraktikan} Praktikan`} · {totalAsprak} Asprak
                     </Text>
                   </View>
                   <View style={styles.labDetailRow}>

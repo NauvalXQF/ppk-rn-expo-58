@@ -185,6 +185,7 @@ export function PracticumCrudSection() {
     });
   }, [canManageAll, effectiveTab, expanded, isRemote]);
 
+  const staffLabScope = JSON.stringify(state.currentUser?.peran === 'asprak' ? schedulingLabIds : null);
   useEffect(() => {
     if (!isRemote || !isStaffUserActor || !expanded) {
       return;
@@ -201,6 +202,7 @@ export function PracticumCrudSection() {
         () => {
           if (active) setLabsLoaded(true);
         },
+        (JSON.parse(staffLabScope) as string[] | null) ?? undefined,
       );
     } catch {
       queueMicrotask(() => {
@@ -211,7 +213,7 @@ export function PracticumCrudSection() {
       active = false;
       unsubscribe?.();
     };
-  }, [expanded, isRemote, isStaffUserActor]);
+  }, [expanded, isRemote, isStaffUserActor, staffLabScope]);
 
   const labsForClass = (classId: string) => {
     if (!isRemote) return laboratories;

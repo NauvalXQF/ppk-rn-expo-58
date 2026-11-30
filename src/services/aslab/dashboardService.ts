@@ -1,10 +1,12 @@
 import { getFirebaseDb } from '@/config/firebase';
 import type { Laboratory } from '@/types/laboratory';
-import type { Jadwal, Sesi } from '@/types/models';
+import type { Jadwal, Kelas, Sesi } from '@/types/models';
 import {
   collection,
   getDocs,
   onSnapshot,
+  query,
+  where,
   Timestamp,
 } from 'firebase/firestore';
 
@@ -109,6 +111,7 @@ export function calculateDashboardMetrics({
   laboratories,
   sessions,
   schedules = [],
+  classes = [],
   classMembers = [],
   fines = [],
   filter,
@@ -117,7 +120,8 @@ export function calculateDashboardMetrics({
   laboratories: Laboratory[];
   sessions: Sesi[];
   schedules?: Jadwal[];
-  classMembers?: { classId: string; active?: boolean }[];
+  classes?: Kelas[];
+  classMembers?: { uid?: string; classId: string; active?: boolean }[];
   fines?: FineRecord[];
   filter: PeriodFilter;
   referenceDate?: Date;
@@ -160,17 +164,46 @@ export function calculateDashboardMetrics({
   const paymentRatio = totalBilled > 0 ? fineTotalPaid / totalBilled : 0;
 
   // Total unique active praktikan
-  const activeMembers = classMembers.filter((m) => m.active !== false);
+  const activeMembers = classMembers.filter((m) => m.active === true);
   const totalPraktikan = activeMembers.length;
+  const classrooms = new Map(classes.filter((item) => item.aktif !== false && item.archived !== true).map((item) => [item.id, item]));
+  const membersByClass = new Map<string, Set<string>>();
+  for (const { classId, uid } of activeMembers) {
+    if (!uid) continue;
+    const members = membersByClass.get(classId) ?? new Set<string>();
+    members.add(uid);
+    membersByClass.set(classId, members);
+  }
+  const classesByLab = new Map<string, Set<string>>();
+  const labCourses = new Map(activeLabs.map((lab) => [lab.id, lab.courseId]));
+  for (const schedule of schedules) {
+    if (schedule.archived || schedule.aktif === false
+      || (schedule.status != null && !['scheduled', 'dijadwalkan'].includes(schedule.status))) continue;
+    const classroom = classrooms.get(schedule.kelasId);
+    const labId = schedule.labId || classroom?.labId;
+    if (!classroom || !labId || labCourses.get(labId) !== classroom.praktikumId
+      || schedule.praktikumId !== classroom.praktikumId
+      || (schedule.courseId != null && schedule.courseId !== classroom.praktikumId)) continue;
+    const scheduledClasses = classesByLab.get(labId) ?? new Set<string>();
+    scheduledClasses.add(classroom.id);
+    classesByLab.set(labId, scheduledClasses);
+  }
 
   // Build lab operational statuses
   const labStatuses: LabOperationalStatus[] = activeLabs.map((lab) => {
-    const labOngoing = ongoingSessions.find((s) => (s.labId || s.kelasId) === lab.id);
+    const matchesLab = (slot: Sesi | Jadwal) => {
+      if (slot.labId) return slot.labId === lab.id;
+      const classroom = classrooms.get(slot.kelasId);
+      return classroom?.labId === lab.id && classroom.praktikumId === lab.courseId;
+    };
+    const labOngoing = ongoingSessions.find(matchesLab);
     const labUpcoming =
-      scheduledSessions.find((s) => (s.labId || s.kelasId) === lab.id) ||
-      schedules.find((j) => (j.labId || j.kelasId) === lab.id);
+      scheduledSessions.find(matchesLab) || schedules.find(matchesLab);
 
-    const labMembers = activeMembers.filter((m) => m.classId === lab.id);
+    const labMembers = new Set<string>();
+    for (const classId of classesByLab.get(lab.id) ?? []) {
+      for (const uid of membersByClass.get(classId) ?? []) labMembers.add(uid);
+    }
     const totalAsprak = lab.asprakUids?.length ?? 0;
 
     let statusText: LabOperationalStatus['statusText'] = 'Kosong';
@@ -188,7 +221,7 @@ export function calculateDashboardMetrics({
       lab,
       ongoingSession: labOngoing,
       upcomingSession: labUpcoming,
-      totalPraktikan: labMembers.length,
+      totalPraktikan: labMembers.size,
       totalAsprak,
       statusText,
       statusTone,
@@ -208,6 +241,22 @@ export function calculateDashboardMetrics({
     labStatuses,
     finesList: filteredFines,
   };
+}
+
+export function subscribeDashboardMembers(
+  onUpdate: (members: { uid: string; classId: string; active: true }[]) => void,
+  onError: (error: Error) => void,
+) {
+  return onSnapshot(query(collection(getFirebaseDb(), 'classMembers'), where('active', '==', true)), (snapshot) => {
+    const members = new Map<string, { uid: string; classId: string; active: true }>();
+    for (const item of snapshot.docs) {
+      const { uid, classId } = item.data();
+      if (typeof uid === 'string' && uid && typeof classId === 'string' && classId) {
+        members.set(JSON.stringify([classId, uid]), { uid, classId, active: true });
+      }
+    }
+    onUpdate([...members.values()]);
+  }, onError);
 }
 
 function toIsoStringOrNull(val: unknown): string | null {

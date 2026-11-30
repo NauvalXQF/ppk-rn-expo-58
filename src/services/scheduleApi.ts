@@ -29,6 +29,7 @@ export function postSchedule(uid: string, body: SaveSchedule): Promise<Jadwal>;
 export function postSchedule(uid: string, body: ArchiveSchedule): Promise<{ id: string }>;
 export function postSchedule(uid: string, body: { action: 'classes' }): Promise<ScheduleCatalog>;
 export async function postSchedule(uid: string, body: SaveSchedule | ArchiveSchedule | { action: 'classes' }): Promise<Jadwal | { id: string } | ScheduleCatalog> {
+  const readingCatalog = body.action === 'classes';
   const base = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
   if (!base) throw new Error('Alamat backend jadwal belum diatur (EXPO_PUBLIC_API_BASE_URL).');
   const origin = resolvePaymentApiOrigin(base, typeof __DEV__ !== 'undefined' && __DEV__);
@@ -54,7 +55,9 @@ export async function postSchedule(uid: string, body: SaveSchedule | ArchiveSche
       throw error;
     });
   } catch {
-    throw new Error(abort.signal.aborted
+    throw new Error(readingCatalog
+      ? abort.signal.aborted ? 'Waktu tunggu katalog kelas habis.' : 'Backend katalog kelas tidak dapat dihubungi. Periksa origin API dan CORS.'
+      : abort.signal.aborted
       ? 'Waktu tunggu backend jadwal habis. Muat ulang jadwal untuk memeriksa hasil sebelum mencoba lagi.'
       : 'Backend jadwal tidak dapat dihubungi. Periksa koneksi dan daftar jadwal sebelum mencoba lagi.');
   } finally {
@@ -63,6 +66,12 @@ export async function postSchedule(uid: string, body: SaveSchedule | ArchiveSche
   if (auth.currentUser?.uid !== uid) throw new Error('Sesi login berubah. Silakan masuk kembali.');
   if (!response.ok) {
     const error = (payload as { error?: { message?: unknown } } | null)?.error;
+    if (readingCatalog) {
+      if (response.status === 404) throw new Error('Endpoint katalog kelas tidak ditemukan. Periksa origin dan versi backend.');
+      if (response.status === 403) throw new Error('Akses katalog kelas ditolak oleh backend atau CORS.');
+      if (response.status === 401) throw new Error('Sesi login untuk katalog kelas tidak valid. Silakan masuk kembali.');
+      throw new Error('Katalog kelas gagal dimuat dari backend.');
+    }
     if (response.status === 503) throw new Error('Penyimpanan jadwal belum tersedia. Hubungi pengelola praktikum.');
     throw new Error(typeof error?.message === 'string' ? error.message : 'Jadwal tidak dapat disimpan.');
   }
@@ -92,5 +101,7 @@ export async function postSchedule(uid: string, body: SaveSchedule | ArchiveSche
         members: catalog.members, sessionScopes: catalog.sessionScopes, labIds: catalog.labIds, schedulingLabIds: catalog.schedulingLabIds };
     }
   }
-  throw new Error('Respons backend jadwal tidak dapat diverifikasi. Muat ulang jadwal sebelum mencoba lagi.');
+  throw new Error(readingCatalog
+    ? 'Respons katalog kelas tidak valid. Periksa apakah origin API mengarah ke backend Prakly.'
+    : 'Respons backend jadwal tidak dapat diverifikasi. Muat ulang jadwal sebelum mencoba lagi.');
 }

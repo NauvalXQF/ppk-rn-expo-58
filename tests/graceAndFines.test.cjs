@@ -206,128 +206,35 @@ const aslabUser = {
   managedCourseIds: ['praktikum-ppk'],
 };
 
-test('T-18: attendance at or before exact grace deadline is on_time with zero fine', async () => {
-  const scheduledStart = new Date('2026-11-25T10:00:00+07:00');
-  const openedAt = new Date(scheduledStart.getTime() - 5 * 60_000).toISOString();
-  const exactDeadline = new Date(scheduledStart.getTime() + 15 * 60_000).toISOString();
-
-  const { docs, load } = setupFirestoreHarness({
-    'sessions/sesi-1': {
-      classId: 'lab-ppk-a',
-      courseId: 'praktikum-ppk',
-      labId: 'lab-ppk-a',
-      labNama: 'Lab PPK A',
-      labCoordinates,
-      radiusMeters: 30,
-      gracePeriodMinutes: 15,
-      lateFineAmount: 10000,
-      topik: 'Grace Period Test',
-      ruang: 'Lab PPK A',
-      tanggal: '2026-11-25',
-      jamMulai: '10:00',
-      jamSelesai: '12:00',
-      status: 'open',
-      openedAt,
-      closedAt: null,
-      archived: false,
-    },
-  });
-
-  const { submitAttendanceToFirestore } = load('services/attendanceService');
-  const withinGrace = await submitAttendanceToFirestore(praktikanB, {
-    sesiId: 'sesi-1',
-    praktikanId: praktikanB.id,
-    waktuPresensi: new Date(scheduledStart.getTime() + 10 * 60_000).toISOString(),
-    geo: validGeo,
-    labTarget,
-  });
-  assert.equal(withinGrace.lateStatus, 'on_time');
-  assert.equal(withinGrace.fineId, null);
-  assert.equal(docs.has(`fines/sesi-1_${praktikanB.id}`), false);
-
-  const saved = await submitAttendanceToFirestore(praktikanA, {
-    sesiId: 'sesi-1',
-    praktikanId: praktikanA.id,
-    waktuPresensi: exactDeadline,
-    geo: validGeo,
-    labTarget,
-  });
-
-  assert.equal(saved.lateStatus, 'on_time');
-  assert.equal(saved.lateMinutes, 0);
-  assert.equal(saved.fineId, null);
-
-  const attDoc = docs.get(`sessions/sesi-1/attendances/${praktikanA.id}`);
-  assert.equal(attDoc.status, 'hadir');
-  assert.equal(attDoc.lateStatus, 'on_time');
-  assert.equal(attDoc.lateMinutes, 0);
-  assert.equal(attDoc.fineId, null);
-  assert.equal(docs.has(`fines/sesi-1_${praktikanA.id}`), false);
+test('T-18: local grace is inclusive at the exact deadline', () => {
+  const { load } = setupFirestoreHarness();
+  const { evaluateAttendanceLateness } = load('services/fines/fineCalculationService');
+  const session = { tanggal: '2026-11-25', jamMulai: '10:00', openedAt: '2026-11-25T02:55:00.000Z',
+    gracePeriodMinutes: 15, lateFineAmount: 10000 };
+  for (const recordedAt of ['2026-11-25T03:10:00.000Z', '2026-11-25T03:15:00.000Z']) {
+    const result = evaluateAttendanceLateness({ session, recordedAt });
+    assert.deepEqual([result.lateStatus, result.lateMinutes, result.fineAmount], ['on_time', 0, 0]);
+  }
+  const late = evaluateAttendanceLateness({ session, recordedAt: '2026-11-25T03:16:05.000Z' });
+  assert.deepEqual([late.lateStatus, late.lateMinutes, late.fineAmount], ['late', 2, 10000]);
 });
 
-test('T-19 & T-21: late attendance after grace deadline creates single deterministic fine linked to uid, sessionId, and attendanceId', async () => {
-  const scheduledStart = new Date('2026-11-25T10:00:00+07:00');
-  const openedAt = scheduledStart.toISOString();
-  const lateTime = new Date(scheduledStart.getTime() + 16 * 60_000 + 5_000).toISOString();
-
-  const { docs, load } = setupFirestoreHarness({
-    'sessions/sesi-1': {
-      classId: 'lab-ppk-a',
-      courseId: 'praktikum-ppk',
-      labId: 'lab-ppk-a',
-      labNama: 'Lab PPK A',
-      labCoordinates,
-      radiusMeters: 30,
-      gracePeriodMinutes: 15,
-      lateFineAmount: 10000,
-      topik: 'Grace Period Late Test',
-      ruang: 'Lab PPK A',
-      tanggal: '2026-11-25',
-      jamMulai: '10:00',
-      jamSelesai: '12:00',
-      status: 'open',
-      openedAt,
-      closedAt: null,
-      archived: false,
-    },
+test('T-19 & T-21: remote attendance sends only observations and returns the trusted fine linkage', async () => {
+  const { docs, load } = setupFirestoreHarness();
+  const fineId = 'sesi-1_' + praktikanB.id;
+  const { submitAttendanceToFirestore } = load('services/attendanceService', {
+    '@/services/practicumApi': { requestPracticumApi: async (uid, route, payload) => {
+      assert.equal(uid, praktikanB.id);
+      assert.equal(route, 'attendance');
+      assert.deepEqual(Object.keys(payload).sort(), ['accuracy', 'catatan', 'latitude', 'longitude', 'sessionId']);
+      return { sesiId: 'sesi-1', praktikanId: uid, geofenceStatus: 'in_radius', lateStatus: 'late', lateMinutes: 2, fineId };
+    } },
   });
-
-  const { registerFineCreatedNotifier } = load('services/fines/fineCalculationService');
-  const notified = [];
-  registerFineCreatedNotifier((payload) => {
-    notified.push(payload);
-  });
-
-  const { submitAttendanceToFirestore } = load('services/attendanceService');
   const saved = await submitAttendanceToFirestore(praktikanB, {
-    sesiId: 'sesi-1',
-    praktikanId: praktikanB.id,
-    waktuPresensi: lateTime,
-    geo: validGeo,
-    labTarget,
+    sesiId: 'sesi-1', praktikanId: praktikanB.id, waktuPresensi: '2000-01-01', geo: validGeo, labTarget,
   });
-
-  const expectedFineId = `sesi-1_${praktikanB.id}`;
-  assert.equal(saved.lateStatus, 'late');
-  assert.equal(saved.lateMinutes, 2);
-  assert.equal(saved.fineId, expectedFineId);
-
-  const fineDoc = docs.get(`fines/${expectedFineId}`);
-  assert.ok(fineDoc, 'Fine document must be created');
-  assert.equal(fineDoc.id, expectedFineId);
-  assert.equal(fineDoc.uid, praktikanB.id);
-  assert.equal(fineDoc.sessionId, 'sesi-1');
-  assert.equal(fineDoc.attendanceId, `sessions/sesi-1/attendances/${praktikanB.id}`);
-  assert.equal(fineDoc.courseId, 'praktikum-ppk');
-  assert.equal(fineDoc.labId, 'lab-ppk-a');
-  assert.equal(fineDoc.lateMinutes, 2);
-  assert.equal(fineDoc.amount, 10000);
-  assert.equal(fineDoc.status, 'unpaid');
-
-  assert.equal(notified.length, 1);
-  assert.equal(notified[0].fineId, expectedFineId);
-  assert.equal(notified[0].amount, 10000);
-  registerFineCreatedNotifier(null);
+  assert.deepEqual([saved.lateStatus, saved.lateMinutes, saved.fineId], ['late', 2, fineId]);
+  assert.equal(docs.size, 0, 'remote attendance and fines must not use client Firestore writes');
 });
 
 test('effectiveStart = max(scheduledStart, openedAt) uses openedAt when session opens late', () => {
@@ -369,70 +276,21 @@ test('effectiveStart = max(scheduledStart, openedAt) uses openedAt when session 
   assert.equal(lateEval.fineAmount, 15000);
 });
 
-test('T-20 & T-22: fine creation is idempotent and paid status leaves attendance record immutable', async () => {
-  const scheduledStart = new Date('2026-11-25T10:00:00+07:00');
-  const lateTime = new Date(scheduledStart.getTime() + 20 * 60_000).toISOString();
-  const fineKey = `fines/sesi-1_${praktikanB.id}`;
-
+test('T-20 & T-22: remote duplicate is surfaced without touching the paid fine or attendance', async () => {
+  const fineKey = 'fines/sesi-1_' + praktikanB.id;
+  const attendanceKey = 'sessions/sesi-1/attendances/' + praktikanB.id;
   const { docs, load } = setupFirestoreHarness({
-    'sessions/sesi-1': {
-      classId: 'lab-ppk-a',
-      courseId: 'praktikum-ppk',
-      labId: 'lab-ppk-a',
-      labNama: 'Lab PPK A',
-      labCoordinates,
-      radiusMeters: 30,
-      gracePeriodMinutes: 15,
-      lateFineAmount: 10000,
-      topik: 'Idempotency Test',
-      ruang: 'Lab PPK A',
-      tanggal: '2026-11-25',
-      jamMulai: '10:00',
-      jamSelesai: '12:00',
-      status: 'open',
-      openedAt: scheduledStart.toISOString(),
-      closedAt: null,
-      archived: false,
-    },
-    [fineKey]: {
-      id: `sesi-1_${praktikanB.id}`,
-      uid: praktikanB.id,
-      sessionId: 'sesi-1',
-      amount: 10000,
-      status: 'paid',
-    },
+    [fineKey]: { status: 'paid' },
+    [attendanceKey]: { status: 'hadir', lateStatus: 'late' },
   });
-
-  const { submitAttendanceToFirestore } = load('services/attendanceService');
-  await submitAttendanceToFirestore(praktikanB, {
-    sesiId: 'sesi-1',
-    praktikanId: praktikanB.id,
-    waktuPresensi: lateTime,
-    geo: validGeo,
-    labTarget,
+  const { submitAttendanceToFirestore } = load('services/attendanceService', {
+    '@/services/practicumApi': { requestPracticumApi: async () => { throw new Error('Anda sudah tercatat hadir pada sesi ini.'); } },
   });
-
+  await assert.rejects(submitAttendanceToFirestore(praktikanB, {
+    sesiId: 'sesi-1', praktikanId: praktikanB.id, geo: validGeo, labTarget,
+  }), /sudah tercatat hadir/);
   assert.equal(docs.get(fineKey).status, 'paid');
-  assert.equal(
-    docs.get(`sessions/sesi-1/attendances/${praktikanB.id}`).status,
-    'hadir',
-  );
-  assert.equal(
-    docs.get(`sessions/sesi-1/attendances/${praktikanB.id}`).lateStatus,
-    'late',
-  );
-
-  await assert.rejects(
-    () =>
-      submitAttendanceToFirestore(praktikanB, {
-        sesiId: 'sesi-1',
-        praktikanId: praktikanB.id,
-        waktuPresensi: lateTime,
-        geo: validGeo,
-        labTarget,
-      }),
-    /Presensi ganda ditolak/,
-  );
+  assert.equal(docs.get(attendanceKey).lateStatus, 'late');
 });
 
 test('T-23: approved leave produces excused absence (izin), keeps jumlahHadir excluded, and waives unpaid fine', async () => {
@@ -898,8 +756,8 @@ test('T-37: firestore.rules enforces 3-role RBAC, asprak scoping, deterministic 
   assert.match(rulesText, /function isAsprak\(\)/);
   assert.match(rulesText, /function isAslab\(\)/);
   assert.match(rulesText, /function isAssignedAsprak\((labId|targetId)\)/);
-  assert.match(rulesText, /function statusKeterlambatanValid/);
-  assert.match(rulesText, /request\.resource\.data\.geofenceStatus == 'in_radius'/);
+  assert.match(rulesText, /match \/sessions\/\{sessionId\}\/attendances[\s\S]*?allow create: if false/);
+  assert.match(rulesText, /approvedLeaveForFine\(resource\.data\)/);
   assert.doesNotMatch(rulesText, /bypass_qr/);
   assert.match(rulesText, /requestId == request\.resource\.data\.sessionId \+ '_' \+ request\.auth\.uid/);
   assert.match(rulesText, /isAnggotaKelas\(request\.resource\.data\.classId\)/);
@@ -910,11 +768,9 @@ test('T-37: firestore.rules enforces 3-role RBAC, asprak scoping, deterministic 
   assert.match(classRules, /managesCourse\(data\.praktikumId\)/);
   assert.match(rulesText, /match \/classMembers\/\{memberId\}[\s\S]*?allow create: if managesClass\(request\.resource\.data\.classId\)/);
   assert.match(rulesText, /match \/fines\/\{fineId\}/);
-  assert.match(rulesText, /fineId == request\.resource\.data\.sessionId \+ '_' \+ request\.auth\.uid/);
-  assert.match(rulesText, /request\.resource\.data\.status == 'unpaid'/);
-  assert.match(rulesText, /dendaSesuaiPresensi\(request\.resource\.data\)/);
+  assert.match(rulesText, /fineId == fine\.sessionId \+ '_' \+ fine\.uid/);
+  assert.match(rulesText, /match \/fines\/\{fineId\}[\s\S]*?allow create: if false/);
   assert.match(rulesText, /let session = sesi\(fine\.sessionId\)/);
-  assert.match(rulesText, /fine\.amount == session\.get\('lateFineAmount', 10000\)/);
   assert.match(rulesText, /request\.resource\.data\.status == 'waived'/);
   assert.match(rulesText, /match \/payments\/\{orderId\}[\s\S]*?allow create, update, delete: if false;/);
 });
@@ -951,7 +807,14 @@ test('P1-1 & P1-3: WIB (+07:00) schedule parsing, mocked GPS blocking, and maste
 
   const { parseScheduledStartMs } = load('services/fines/fineCalculationService');
   const { evaluateSessionScheduleWindow, parseWibDateTimeMs } = load('utils/date');
-  const { submitAttendanceToFirestore } = load('services/attendanceService');
+  const { submitAttendanceToFirestore } = load('services/attendanceService', {
+    '@/services/practicumApi': { requestPracticumApi: async (uid, route, body) => {
+      assert.equal(route, 'attendance');
+      assert.equal(body.sessionId, 'sesi-sync');
+      assert.deepEqual([body.latitude, body.longitude], [-7.06, 110.45]);
+      return { sesiId: body.sessionId, praktikanId: uid, geofenceStatus: 'in_radius', distanceMeters: 0, lateStatus: 'late' };
+    } },
+  });
 
   // 10:00 WIB harus identik dengan 03:00:00Z lintas timezone
   const expectedUtcMs = Date.parse('2026-11-25T03:00:00.000Z');
@@ -1007,5 +870,5 @@ test('P1-1 & P1-3: WIB (+07:00) schedule parsing, mocked GPS blocking, and maste
   });
   assert.equal(saved.distanceMeters, 0);
   assert.equal(saved.lateStatus, 'late');
-  assert.equal(docs.get(`fines/sesi-sync_${praktikanA.id}`).classId, 'lab-ppk-a');
+  assert.equal(docs.has(`fines/sesi-sync_${praktikanA.id}`), false);
 });

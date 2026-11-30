@@ -455,16 +455,12 @@ test('dispatches leave_decided only to applicant and handles expired/invalid tok
   ]);
 });
 
-test('firestore.rules defines Sprint 3 rules for devices, laboratories, geofence attendances, and notifications', () => {
+test('Firestore Rules keep devices backend-readable only and scope notification audit to lab staff', () => {
   const rulesText = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
-  assert.match(rulesText, /match \/devices\/\{token\}/);
+  assert.match(rulesText, /match \/devices\/\{token\}\s*\{\s*allow read: if false/);
   assert.match(rulesText, /match \/laboratories\/\{labId\}/);
-  assert.match(rulesText, /match \/notifications\/\{notificationId\}/);
-  assert.match(rulesText, /request\.resource\.data\.distanceMeters/);
-  assert.match(rulesText, /geofenceStatus == 'in_radius'/);
+  const audit = rulesText.slice(rulesText.indexOf('match /notifications/'));
+  assert.match(audit, /isAssignedAsprak\(resource\.data\.labId\)/);
+  assert.match(audit, /allow create, update, delete: if false/);
   assert.doesNotMatch(rulesText, /bypass_qr/);
-  assert.match(
-    rulesText,
-    /allow read: if isSignedIn\(\)\s*&& \(resource\.data\.recipientUid == request\.auth\.uid \|\| isAsisten\(\)\);/,
-  );
 });

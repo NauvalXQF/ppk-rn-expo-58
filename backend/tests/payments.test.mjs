@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { Timestamp } from 'firebase-admin/firestore';
 import { paymentEngine } from '../src/payments.ts';
 
 const uid = 'learner';
@@ -200,6 +201,22 @@ test('approved leave blocks create and flags any settlement received after check
   await engine.webhook(payload(orderId));
   assert.equal(rows.get(finePath).status, 'pending_payment');
   assert.equal(rows.get(finePath).reconciliationRequired, true);
+});
+
+test('A-03 approval during an active checkout waives only when the expired order safely releases the fine', async () => {
+  const { gateway, rows, engine } = fixture();
+  const { orderId } = await engine.create(uid, fineId);
+  rows.set('leaveRequests/' + fineId, {
+    sessionId: 'session', uid, classId: 'lab', status: 'approved', reviewedBy: 'aslab', reviewedAt: Timestamp.now(),
+  });
+  gateway.current = update(orderId, 'expire');
+  rows.get('payments/' + orderId).pageClosesAt = Date.now() - 1;
+  await engine.webhook(payload(orderId));
+  assert.equal(rows.get(finePath).status, 'waived');
+  assert.equal(rows.get('payments/' + orderId).retryable, false);
+  await assert.rejects(engine.create(uid, fineId), { code: 'PAYMENT_CONFLICT' });
+  await engine.webhook(payload(orderId));
+  assert.equal(rows.get(finePath).status, 'waived');
 });
 
 test('historical success beside a newer attempt is recorded instead of acknowledged silently', async () => {

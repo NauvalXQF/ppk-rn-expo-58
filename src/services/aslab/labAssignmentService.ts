@@ -12,6 +12,9 @@ import {
   serverTimestamp,
   where,
   writeBatch,
+  type Transaction,
+  type DocumentData,
+  type DocumentSnapshot,
 } from 'firebase/firestore';
 import { getFirebaseAuth, getFirebaseDb } from '@/config/firebase';
 import { kirimResetPassword, type ProfilPengguna } from '@/services/authService';
@@ -395,55 +398,39 @@ export async function commitBulkAsprak(
 
   const resultByRowId = new Map(results.map((r) => [r.rowId, r]));
   const db = getFirebaseDb();
-  const batch = writeBatch(db);
   const errors: string[] = [];
   const committedRowIds: string[] = [];
-  const newAsprakUids: string[] = [];
+  const targets = new Map<string, { uid: string; nama: string; email: string; nip: string }>();
 
   for (const row of validRows) {
     const res = resultByRowId.get(row.id);
     if (!res || (res.outcome !== 'created' && res.outcome !== 'existing') || !res.uid) {
-      errors.push(
-        `Baris ${row.index} (${row.data.email}): ${res?.code ?? 'PROVISIONING_FAILED'}`,
-      );
+      errors.push(`Baris ${row.index} (${row.data.email}): ${res?.code ?? 'PROVISIONING_FAILED'}`);
       continue;
     }
-
-    const uid = res.uid;
-    const nip = row.data.nip.trim();
-    const assignmentId = `${labId}_${uid}`;
-    const assignRef = doc(db, 'labAssignments', assignmentId);
-
-    batch.set(assignRef, {
-      id: assignmentId,
-      labId,
-      courseId,
-      uid,
-      nip,
-      nama: row.data.nama.trim(),
-      email: row.data.email.trim().toLowerCase(),
-      active: true,
-      assignedBy: actor.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    newAsprakUids.push(uid);
+    targets.set(res.uid, { uid: res.uid, ...row.data });
     committedRowIds.push(row.id);
     if (res.activationEmailFailed) {
       errors.push(`Baris ${row.index}: email aktivasi gagal dikirim. Pengguna dapat memakai Lupa password.`);
     }
   }
 
-  if (committedRowIds.length > 0) {
+  if (targets.size > 0) {
     const labRef = doc(db, 'laboratories', labId);
-    batch.update(labRef, {
-      asprakUids: arrayUnion(...newAsprakUids),
-      updatedAt: serverTimestamp(),
-      updatedBy: actor.uid,
+    await runTransaction(db, async (tx) => {
+      await tx.get(labRef);
+      const assignments = await Promise.all([...targets.values()].map(async (asprak) => ({
+        asprak, pair: await readAssignmentPair(tx, labId, asprak.uid),
+      })));
+      for (const { asprak, pair } of assignments) {
+        activateAssignmentPair(tx, pair, labId, courseId, asprak, actor.uid);
+      }
+      tx.update(labRef, {
+        asprakUids: arrayUnion(...targets.keys()),
+        updatedAt: serverTimestamp(),
+        updatedBy: actor.uid,
+      });
     });
-
-    await batch.commit();
   }
 
   return { successCount: committedRowIds.length, errors, committedRowIds };
@@ -569,9 +556,12 @@ export async function transferAsprak(
   const newLabRef = doc(db, 'laboratories', toLabId);
   await runTransaction(db, async (tx) => {
     await Promise.all([tx.get(oldLabRef), tx.get(newLabRef)]);
-    const { docs: sourceAssignments } = await getActiveLabAssignments(fromLabId, uid);
-    if (!sourceAssignments.length) throw new Error('Penugasan Asprak asal sudah tidak aktif.');
-    for (const assignment of sourceAssignments) {
+    const [source, destination] = await Promise.all([
+      readAssignmentPair(tx, fromLabId, uid),
+      readAssignmentPair(tx, toLabId, uid),
+    ]);
+    if (!source.active.length) throw new Error('Penugasan Asprak asal sudah tidak aktif.');
+    for (const assignment of source.active) {
       tx.update(assignment.ref, {
         active: false,
         transferredTo: toLabId,
@@ -579,22 +569,7 @@ export async function transferAsprak(
         updatedBy: actor.uid,
       });
     }
-
-    const newAssignRef = doc(db, 'labAssignments', `${toLabId}_${uid}`);
-    tx.set(newAssignRef, {
-      id: `${toLabId}_${uid}`,
-      labId: toLabId,
-      courseId: targetCourseId,
-      uid,
-      nip: asprak.nip,
-      nama: asprak.nama,
-      email: asprak.email ?? '',
-      active: true,
-      transferredFrom: fromLabId,
-      assignedBy: actor.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    activateAssignmentPair(tx, destination, toLabId, targetCourseId, { ...asprak, uid }, actor.uid, fromLabId);
     tx.update(oldLabRef, {
       asprakUids: arrayRemove(uid),
       updatedAt: serverTimestamp(),
@@ -643,22 +618,19 @@ async function getActiveLabAssignments(labId: string, uid?: string) {
   const db = getFirebaseDb();
   const assignments = collection(db, 'labAssignments');
   const filters = [where('active', '==', true), ...(uid ? [where('uid', '==', uid)] : [])];
-  const [current, lab, classes, canonical] = await Promise.all([
+  const [current, lab, classes] = await Promise.all([
     getDocsFromServer(query(assignments, where('labId', '==', labId), ...filters)),
     getDocFromServer(doc(db, 'laboratories', labId)),
     getDocsFromServer(query(collection(db, 'classes'), where('labId', '==', labId))),
-    uid ? getDocFromServer(doc(db, 'labAssignments', `${labId}_${uid}`)) : undefined,
   ]);
   const courseId = lab.data()?.courseId;
   const linkedClassIds = new Set(classes.docs.filter((item) => courseId && item.data().praktikumId === courseId).map((item) => item.id));
   const legacy = await Promise.all([...linkedClassIds].map((classId) =>
     getDocsFromServer(query(assignments, where('classId', '==', classId), ...filters))));
-  const data = canonical?.data();
-  const matchesLab = data?.labId != null ? data.labId === labId : !data?.classId || linkedClassIds.has(data.classId);
-  const unindexed = data?.active === true && (data.uid === uid || data.uid === undefined)
-    && matchesLab && (data.uid === undefined || (data.labId == null && data.classId === undefined));
-  return { linkedClassIds, docs: [...current.docs, ...legacy.flatMap((result) => result.docs.filter((item) => item.data().labId == null)),
-    ...(canonical && unindexed ? [canonical] : [])] };
+  return {
+    linkedClassIds,
+    docs: [...current.docs, ...legacy.flatMap((result) => result.docs.filter((item) => item.data().labId == null))],
+  };
 }
 
 export async function fetchLabAspraks(labId: string): Promise<LabAssignment[]> {
@@ -677,7 +649,7 @@ export async function fetchLabAspraks(labId: string): Promise<LabAssignment[]> {
     const data = d.data();
     const profile = byId.get(d.id);
     const uid = data?.uid ?? profile?.uid;
-    const matchesLab = data?.labId != null ? data.labId === labId : !data?.classId || linkedClassIds.has(data.classId);
+    const matchesLab = data?.labId != null ? data.labId === labId : linkedClassIds.has(data?.classId);
     if (!uid || data?.active !== true || !matchesLab) continue;
     const item = { ...profile, ...data, uid, id: d.id } as LabAssignment;
     if (!byUid.has(item.uid) || d.id === `${labId}_${item.uid}`) {
@@ -716,6 +688,60 @@ export async function fetchAvailableAspraks(): Promise<AvailableAsprak[]> {
     .sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
 }
 
+async function readAssignmentPair(tx: Transaction, labId: string, uid: string) {
+  const canonicalId = `${labId}_${uid}`;
+  const { docs, linkedClassIds } = await getActiveLabAssignments(labId, uid);
+  const refs = new Map(docs.map(({ ref }) => [ref.id, ref]));
+  if (!refs.has(canonicalId)) {
+    refs.set(canonicalId, doc(getFirebaseDb(), 'labAssignments', canonicalId));
+  }
+  const snapshots = await Promise.all([...refs.values()].map((ref) => tx.get(ref)));
+  const active = snapshots.filter((snapshot) => {
+    const assignment = snapshot.data();
+    if (assignment?.active !== true) return false;
+    if (assignment.uid !== uid && !(assignment.uid === undefined && snapshot.ref.id === canonicalId)) return false;
+    if (assignment.labId != null) return assignment.labId === labId;
+    if (assignment.classId != null) return linkedClassIds.has(assignment.classId);
+    return false;
+  });
+  return { active, canonical: snapshots.find((snapshot) => snapshot.ref.id === canonicalId) };
+}
+
+function activateAssignmentPair(
+  tx: Transaction,
+  pair: { active: DocumentSnapshot<DocumentData>[]; canonical?: DocumentSnapshot<DocumentData> },
+  labId: string,
+  courseId: string,
+  asprak: { uid: string; nama: string; email?: string; nip?: string },
+  actorUid: string,
+  transferredFrom?: string,
+) {
+  const canonical = pair.canonical;
+  if (!canonical) throw new Error('Penugasan kanonis tidak tersedia.');
+  const payload = {
+    labId,
+    courseId,
+    uid: asprak.uid,
+    nama: asprak.nama.trim(),
+    email: (asprak.email ?? '').trim().toLowerCase(),
+    nip: (asprak.nip ?? '').trim(),
+    active: true,
+    assignedBy: actorUid,
+    updatedAt: serverTimestamp(),
+    ...(transferredFrom ? { transferredFrom } : {}),
+  };
+  if (canonical.exists()) {
+    tx.update(canonical.ref, payload);
+  } else {
+    tx.set(canonical.ref, { ...payload, id: canonical.ref.id, createdAt: serverTimestamp() });
+  }
+
+  for (const assignment of pair.active) {
+    if (assignment.ref.id === canonical.ref.id) continue;
+    tx.update(assignment.ref, { active: false, updatedAt: serverTimestamp(), updatedBy: actorUid });
+  }
+}
+
 export async function assignSingleAsprakToLab(
   actor: ProfilPengguna,
   labId: string,
@@ -727,88 +753,17 @@ export async function assignSingleAsprakToLab(
   }
   if (!labId.trim() || !courseId.trim()) throw new Error('Pilih laboratorium dalam mata kuliah yang dikelola.');
   const db = getFirebaseDb();
-  const batch = writeBatch(db);
-  const assignmentId = `${labId}_${asprak.uid}`;
-  const assignRef = doc(db, 'labAssignments', assignmentId);
-  const [existing, otherActiveSnap, labsWithAsprakSnap] = await Promise.all([
-    getDoc(assignRef),
-    getDocsFromServer(
-      query(
-        collection(db, 'labAssignments'),
-        where('uid', '==', asprak.uid),
-        where('active', '==', true),
-      ),
-    ),
-    getDocsFromServer(
-      query(
-        collection(db, 'laboratories'),
-        where('asprakUids', 'array-contains', asprak.uid),
-      ),
-    ),
-  ]);
-
-  const otherLabIds = new Set<string>();
-  for (const d of otherActiveSnap.docs) {
-    if (d.id === assignmentId) continue;
-    batch.update(d.ref, {
-      active: false,
-      updatedAt: serverTimestamp(),
-      updatedBy: actor.uid,
-    });
-    const prevLabId = d.data()?.labId;
-    if (typeof prevLabId === 'string' && prevLabId && prevLabId !== labId) {
-      otherLabIds.add(prevLabId);
-    }
-  }
-
-  for (const labDoc of labsWithAsprakSnap.docs) {
-    if (labDoc.id !== labId) {
-      otherLabIds.add(labDoc.id);
-    }
-  }
-
-  for (const prevLabId of otherLabIds) {
-    batch.update(doc(db, 'laboratories', prevLabId), {
-      asprakUids: arrayRemove(asprak.uid),
-      updatedAt: serverTimestamp(),
-      updatedBy: actor.uid,
-    });
-  }
-
-  if (existing.exists()) {
-    batch.update(assignRef, {
-      nama: asprak.nama.trim(),
-      email: asprak.email.trim().toLowerCase(),
-      nip: (asprak.nip ?? '').trim(),
-      courseId,
-      active: true,
-      assignedBy: actor.uid,
-      updatedAt: serverTimestamp(),
-    });
-  } else {
-    batch.set(assignRef, {
-      id: assignmentId,
-      labId,
-      courseId,
-      uid: asprak.uid,
-      nip: (asprak.nip ?? '').trim(),
-      nama: asprak.nama.trim(),
-      email: asprak.email.trim().toLowerCase(),
-      active: true,
-      assignedBy: actor.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
-
   const labRef = doc(db, 'laboratories', labId);
-  batch.update(labRef, {
-    asprakUids: arrayUnion(asprak.uid),
-    updatedAt: serverTimestamp(),
-    updatedBy: actor.uid,
+  await runTransaction(db, async (tx) => {
+    await tx.get(labRef);
+    const pair = await readAssignmentPair(tx, labId, asprak.uid);
+    activateAssignmentPair(tx, pair, labId, courseId, asprak, actor.uid);
+    tx.update(labRef, {
+      asprakUids: arrayUnion(asprak.uid),
+      updatedAt: serverTimestamp(),
+      updatedBy: actor.uid,
+    });
   });
-
-  await batch.commit();
 }
 
 export async function unassignAsprakFromLab(
@@ -825,8 +780,8 @@ export async function unassignAsprakFromLab(
   await runTransaction(db, async (tx) => {
     // All assignment writers update the lab summary. A concurrent write forces this transaction to retry the query.
     await tx.get(labRef);
-    const { docs: assignments } = await getActiveLabAssignments(labId, asprakUid);
-    for (const assignment of assignments) {
+    const { active } = await readAssignmentPair(tx, labId, asprakUid);
+    for (const assignment of active) {
       tx.update(assignment.ref, {
         active: false,
         updatedAt: serverTimestamp(),

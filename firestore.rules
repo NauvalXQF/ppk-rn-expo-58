@@ -97,11 +97,12 @@ service cloud.firestore {
       let lab = get(/databases/$(database)/documents/laboratories/$(targetId)).data;
       return isAsprak()
         && isDocumentId(targetId) && isDocumentId(lab.courseId)
+        && lab.aktif == true
         && assignment.active == true
         && assignment.get('uid', request.auth.uid) == request.auth.uid
         && assignment.get('courseId', lab.courseId) == lab.courseId
         && (assignment.get('labId', null) == targetId || (
-          !('labId' in assignment) && isDocumentId(assignment.get('classId', null))
+          assignment.get('labId', null) == null && isDocumentId(assignment.get('classId', null))
           && classAfter(assignment.classId).get('labId', null) == targetId
           && classAfter(assignment.classId).praktikumId == lab.courseId
         ));
@@ -118,20 +119,6 @@ service cloud.firestore {
       let jam = session.jamMulai.split(':');
       return timestamp.date(int(tanggal[0]), int(tanggal[1]), int(tanggal[2]))
         + duration.value(int(jam[0]) * 60 + int(jam[1]) - 420, 'm');
-    }
-
-    function lewatToleransi(session) {
-      let openedAt = session.get('openedAt', null);
-      let hasSchedule = session.get('tanggal', '') is string
-        && session.get('jamMulai', '') is string
-        && session.get('tanggal', '').matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
-        && session.get('jamMulai', '').matches('([01][0-9]|2[0-3]):[0-5][0-9]');
-      let grace = session.get('gracePeriodMinutes', 15);
-      let tolerance = duration.value(grace is number && grace >= 0 && grace <= 120 ? int(grace) : 15, 'm');
-      // Kedua batas harus lewat, setara dengan max(jadwal mulai, waktu buka) + toleransi.
-      return openedAt is timestamp
-        && request.time > openedAt + tolerance
-        && (!hasSchedule || request.time > jadwalMulaiWib(session) + tolerance);
     }
 
     function hanyaFieldBerubah(daftarField) {
@@ -161,7 +148,7 @@ service cloud.firestore {
     // Role hanya boleh diubah lewat provisioning terpercaya (Console / Admin SDK),
     // sehingga setiap perubahan role dari klien ditolak.
     match /users/{uid} {
-      allow read: if isSignedIn() && (request.auth.uid == uid || isAsisten());
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAslab());
 
       allow create: if isSignedIn()
         && request.auth.uid == uid
@@ -185,16 +172,20 @@ service cloud.firestore {
       allow delete: if false;
 
       // Token perangkat push notification (Sprint 3 · SRS-07).
-      // Pemilik akun dapat mendaftarkan/menghapus token miliknya;
-      // asisten dapat membaca token untuk penargetan notifikasi kelas/izin.
+      // Pemilik akun dapat mendaftarkan/menghapus token miliknya. Backend memilih token tujuan.
       match /devices/{token} {
-        allow read: if isSignedIn() && (request.auth.uid == uid || isAsisten());
+        allow read: if false;
 
-        allow create, update: if isSignedIn()
-          && request.auth.uid == uid
-          && request.resource.data.token is string
-          && request.resource.data.token.size() > 0
-          && request.resource.data.platform in ['android', 'ios', 'web'];
+        function validDeviceWrite() {
+          let device = request.resource.data;
+          return isSignedIn() && request.auth.uid == uid
+            && device.token is string && device.token.size() > 0
+            && device.platform in ['android', 'ios', 'web']
+            && device.lastActiveAt == request.time;
+        }
+        allow create: if validDeviceWrite() && request.resource.data.createdAt == request.time;
+        allow update: if validDeviceWrite() && request.resource.data.token == resource.data.token
+          && hanyaFieldBerubah(['platform', 'deviceName', 'lastActiveAt']);
 
         allow delete: if isSignedIn() && request.auth.uid == uid;
       }
@@ -209,7 +200,7 @@ service cloud.firestore {
 
     // ==================== Data laboratorium (Sprint 3–4) ====================
     match /laboratories/{labId} {
-      allow read: if isSignedIn();
+      allow read: if isAslab() || isPraktikan() || isAssignedAsprak(labId);
 
       allow create: if isAslab()
         && managesCourse(request.resource.data.get('courseId', null))
@@ -262,17 +253,24 @@ service cloud.firestore {
 
     // ==================== Distribusi Asprak ke Lab (Sprint 4) ====================
     match /labAssignments/{assignmentId} {
-      function assignmentLabId(data) {
-        return data.get('labId', null) == null ? data.get('classId', null) : data.labId;
-      }
-
       function validAssignment(data) {
-        let labId = assignmentLabId(data);
+        let labId = data.get('labId', null);
         return managesCourse(data.get('courseId', null))
           && isDocumentId(labId) && isDocumentId(data.uid)
           && assignmentId == labId + '_' + data.uid
-          && data.get('classId', labId) == labId
           && activeLabInCourse(labId, data.courseId);
+      }
+
+      function sameAssignmentIdentity(before, after) {
+        let legacyClassId = before.get('classId', null);
+        return before.get('courseId', after.courseId) == after.courseId
+          && before.get('uid', after.uid) == after.uid
+          && (before.get('labId', null) == after.labId
+            || (before.get('labId', null) == null
+              && (isDocumentId(legacyClassId)
+                && classAfter(legacyClassId).get('labId', null) == after.labId
+                && classAfter(legacyClassId).praktikumId == after.courseId)))
+          && !after.diff(before).affectedKeys().hasAny(['classId', 'createdAt']);
       }
 
       function revokeAssignment() {
@@ -288,11 +286,8 @@ service cloud.firestore {
       allow read: if isAslab()
         || (isAsprak() && resource.data.uid == request.auth.uid);
       allow create: if validAssignment(request.resource.data);
-      allow update: if revokeAssignment() || (managesCourse(resource.data.get('courseId', null))
-        && request.resource.data.courseId == resource.data.courseId
-        && request.resource.data.uid == resource.data.uid
-        && assignmentLabId(request.resource.data) == assignmentLabId(resource.data)
-        && validAssignment(request.resource.data));
+      allow update: if revokeAssignment() || (validAssignment(request.resource.data)
+        && sameAssignmentIdentity(resource.data, request.resource.data));
       allow delete: if false;
     }
 
@@ -410,15 +405,8 @@ service cloud.firestore {
 
       function canScheduleSessionInLab(data, kelas) {
         let labId = data.get('labId', kelas.get('labId', null));
-        let path = /databases/$(database)/documents/labAssignments/$(labId + '_' + request.auth.uid);
-        let assignment = get(path).data;
-        return isAslab() || (
-          isAsprak() && assignment.active == true
-          && assignment.get('uid', request.auth.uid) == request.auth.uid
-          && assignment.get('labId', null) == labId
-          && assignment.get('classId', labId) == labId
-          && assignment.get('courseId', kelas.praktikumId) == kelas.praktikumId
-        );
+        let assignment = get(/databases/$(database)/documents/labAssignments/$(labId + '_' + request.auth.uid)).data;
+        return isAslab() || (isAssignedAsprak(labId) && assignment.get('labId', null) == labId);
       }
 
       function validSessionCreate(data) {
@@ -528,54 +516,11 @@ service cloud.firestore {
     // ID dokumen = UID praktikan sehingga duplikasi tidak mungkin.
     // Hanya create, hanya saat sesi "open", anggota aktif kelas, dan validasi geofence + jam server.
     match /sessions/{sessionId}/attendances/{uid} {
-      function statusKeterlambatanValid(session, attendance) {
-        let late = lewatToleransi(session);
-        let fineAmount = session.get('lateFineAmount', 10000);
-        let fineId = sessionId + '_' + uid;
-        let finePath = /databases/$(database)/documents/fines/$(fineId);
-        return (
-          !late
-          && attendance.lateStatus == 'on_time'
-          && attendance.lateMinutes == 0
-          && attendance.fineId == null
-        ) || (
-          late
-          && attendance.lateStatus == 'late'
-          && attendance.lateMinutes is int
-          && attendance.lateMinutes > 0
-          && (
-            (fineAmount > 0 && attendance.fineId == fineId && existsAfter(finePath))
-            || (fineAmount <= 0 && attendance.fineId == null)
-          )
-        );
-      }
-
       allow read: if isSignedIn()
         && (request.auth.uid == uid || isAslab() || assignedToSlot(sesi(sessionId)));
 
-      allow create: if isPraktikan()
-        && request.auth.uid == uid
-        && request.resource.data.uid == uid
-        && request.resource.data.sessionId == sessionId
-        && request.resource.data.classId == sesi(sessionId).classId
-        && request.resource.data.status == 'hadir'
-        && request.resource.data.recordedAt == request.time
-        && (request.resource.data.get('catatan', null) == null
-          || (request.resource.data.catatan is string && request.resource.data.catatan.size() <= 120))
-        && sesi(sessionId).status == 'open'
-        && sesi(sessionId).get('archived', false) == false
-        && isAnggotaKelas(sesi(sessionId).classId)
-        && request.resource.data.latitude is number
-        && request.resource.data.latitude >= -90.0
-        && request.resource.data.latitude <= 90.0
-        && request.resource.data.longitude is number
-        && request.resource.data.longitude >= -180.0
-        && request.resource.data.longitude <= 180.0
-        && request.resource.data.distanceMeters is number
-        && request.resource.data.distanceMeters >= 0
-        && request.resource.data.distanceMeters <= sesi(sessionId).get('radiusMeters', 30)
-        && request.resource.data.geofenceStatus == 'in_radius'
-        && statusKeterlambatanValid(sesi(sessionId), request.resource.data);
+      // Presensi dibuat melalui backend dengan koordinat master laboratorium.
+      allow create: if false;
 
       // Presensi tidak boleh diubah atau dihapus dari klien.
       allow update, delete: if false;
@@ -590,6 +535,14 @@ service cloud.firestore {
       function assignedToLeave(data) {
         let session = sesi(data.sessionId);
         return assignedToSlot(session) && data.classId == session.classId;
+      }
+      function approvalHandlesFine(data) {
+        let finePath = /databases/$(database)/documents/fines/$(requestId);
+        let fine = get(finePath);
+        return !exists(finePath) || fine.data.status != 'unpaid'
+          || (fine.data.uid == data.uid && fine.data.sessionId == data.sessionId
+            && fine.data.get('classId', data.classId) == data.classId
+            && getAfter(finePath).data.status == 'waived');
       }
       // Transaksi pembuatan izin mengecek keberadaan ID deterministik sebelum menulis.
       allow get: if resource == null
@@ -646,6 +599,7 @@ service cloud.firestore {
         && request.resource.data.reviewedBy == request.auth.uid
         && request.resource.data.reviewedAt == request.time
         && request.resource.data.updatedAt == request.time
+        && (request.resource.data.status != 'approved' || approvalHandlesFine(resource.data))
         && hanyaFieldBerubah(['status', 'reviewedBy', 'reviewedAt', 'reviewNote', 'updatedAt']);
 
       allow delete: if false;
@@ -655,52 +609,34 @@ service cloud.firestore {
     // Dibuat 1x saat praktikan presensi terlambat (ID = {sessionId}_{uid}).
     // Status 'paid' TIDAK BOLEH ditulis dari klien; hanya Backend Admin SDK yang boleh melunasi.
     match /fines/{fineId} {
-      function dendaSesuaiPresensi(fine) {
+      function approvedLeaveForFine(fine) {
+        let leave = getAfter(/databases/$(database)/documents/leaveRequests/$(fineId)).data;
         let session = sesi(fine.sessionId);
-        let uid = request.auth.uid;
-        let attendancePath = /databases/$(database)/documents/sessions/$(fine.sessionId)/attendances/$(uid);
-        let attendance = getAfter(attendancePath).data;
-        let labId = session.get('labId', null);
-        let courseId = session.get('courseId', null);
-        let praktikumId = session.get('praktikumId', null);
-        return fine.attendanceId == 'sessions/' + fine.sessionId + '/attendances/' + uid
-          && attendance.uid == uid
-          && attendance.sessionId == fine.sessionId
-          && attendance.classId == session.classId
-          && attendance.status == 'hadir'
-          && attendance.lateStatus == 'late'
-          && attendance.recordedAt == request.time
-          && !exists(attendancePath)
-          && attendance.fineId == fineId
-          && (!('classId' in fine) || fine.classId == session.classId)
-          && fine.labId == (labId is string && labId != '' ? labId : session.classId)
-          && fine.courseId == (courseId is string && courseId != '' ? courseId
-            : praktikumId is string && praktikumId != '' ? praktikumId : 'praktikum-ppk')
-          && fine.lateMinutes is int
-          && fine.lateMinutes > 0
-          && fine.lateMinutes == attendance.lateMinutes
-          && fine.amount is int
-          && fine.amount > 0
-          && fine.amount == session.get('lateFineAmount', 10000)
-          && lewatToleransi(session);
+        return fineId == fine.sessionId + '_' + fine.uid
+          && leave.status == 'approved'
+          && leave.sessionId == fine.sessionId && leave.uid == fine.uid
+          && leave.classId == session.classId
+          && fine.get('classId', session.classId) == session.classId
+          && isDocumentId(leave.reviewedBy) && leave.reviewedAt is timestamp;
       }
 
-      // Transaksi presensi mengecek ID denda sebelum dokumennya ada.
+      function canReadUnissuedFine() {
+        let leave = get(/databases/$(database)/documents/leaveRequests/$(fineId)).data;
+        return managesClass(leave.classId)
+          || (isAsprak() && leave.classId == sesi(leave.sessionId).classId && assignedToSlot(sesi(leave.sessionId)));
+      }
+
       allow get: if resource == null
         && isPraktikan()
         && request.auth.uid.matches('^[A-Za-z0-9_-]+$')
         && fineId.matches('^.+_' + request.auth.uid + '$');
+      allow get: if resource == null && isAsisten() && canReadUnissuedFine();
 
       allow read: if isAslab()
         || (isPraktikan() && resource.data.uid == request.auth.uid)
         || (isAsprak() && assignedToSlot(sesi(resource.data.sessionId)));
 
-      allow create: if isPraktikan()
-        && request.resource.data.uid == request.auth.uid
-        && fineId == request.resource.data.sessionId + '_' + request.auth.uid
-        && request.resource.data.id == fineId
-        && request.resource.data.status == 'unpaid'
-        && dendaSesuaiPresensi(request.resource.data);
+      allow create: if false;
 
       // Asprak/Aslab hanya boleh membebaskan tagihan ('waived') jika izin disetujui, tidak pernah 'paid'
       allow update: if (
@@ -709,6 +645,8 @@ service cloud.firestore {
         )
         && resource.data.status == 'unpaid'
         && request.resource.data.status == 'waived'
+        && request.resource.data.updatedAt == request.time
+        && approvedLeaveForFine(resource.data)
         && hanyaFieldBerubah(['status', 'updatedAt']);
 
       allow delete: if false;
@@ -724,20 +662,9 @@ service cloud.firestore {
 
     // ==================== Log audit notifikasi (Sprint 3 · SRS-06) ====================
     match /notifications/{notificationId} {
-      allow read: if isSignedIn()
-        && (resource.data.recipientUid == request.auth.uid || isAsisten());
-
-      allow create: if isAsisten()
-        && request.resource.data.recipientUid is string
-        && request.resource.data.recipientUid.size() > 0
-        && request.resource.data.type in ['session_opened', 'schedule_changed', 'leave_decided']
-        && request.resource.data.title is string
-        && request.resource.data.title.size() > 0
-        && request.resource.data.body is string
-        && request.resource.data.body.size() > 0
-        && request.resource.data.status in ['sent', 'delivered', 'failed'];
-
-      allow update, delete: if false;
+      allow read: if isAslab() || (isAsprak() && isDocumentId(resource.data.get('labId', null))
+        && isAssignedAsprak(resource.data.labId));
+      allow create, update, delete: if false;
     }
   }
 }

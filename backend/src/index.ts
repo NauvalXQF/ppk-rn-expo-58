@@ -6,6 +6,8 @@ import { registerPayments } from './payments.ts';
 import { sandboxGateway, resolveWebhookKey } from './midtrans.ts';
 import { expoTransport, notificationWorker } from './notificationWorker.ts';
 import { registerSchedules } from './schedules.ts';
+import { registerAttendance } from './attendance.ts';
+import { registerActivityNotifications } from './activityNotifications.ts';
 
 function start() {
   const { host, port, firebaseProjectId, allowCreate, corsAllowedOrigins } = parseEnv(process.env);
@@ -18,6 +20,8 @@ function start() {
     registerProvisioning(api, firebase.identity, firebaseProvisioningStore(firebase.auth, firebase.firestore), allowCreate);
     registerPayments(api, firebase.identity, firebase.firestore, serverKey ? sandboxGateway(serverKey) : undefined, signatureSecret);
     registerSchedules(api, firebase.identity, firebase.firestore, process.env.SCHEDULE_WRITES_ENABLED === 'true');
+    registerAttendance(api, firebase.identity, firebase.firestore);
+    registerActivityNotifications(api, firebase.identity, firebase.firestore);
   }, corsAllowedOrigins).listen(port, host, () => {
     console.info('Backend HTTP listening on %s port %d.', host, port);
     worker?.start();

@@ -478,23 +478,26 @@ test('T-06 & T-07: transfers class membership and lab assignments without changi
       serverTimestamp: () => 'server-time',
       writeBatch: () => mockBatch,
       runTransaction: async (_db, work) => work({
-        ...mockBatch, get: async (ref) => ({ exists: () => destinationExists, data: () => {
-          if (ref.path.includes('/classes/')) return { praktikumId: 'course' };
+        ...mockBatch, get: async (ref) => ({ ref, exists: () => ref.id.endsWith('_u1') && destinationExists, data: () => {
+          if (ref.path?.includes('/classes/')) return { praktikumId: 'course' };
           if (ref.id.endsWith('_u1')) return { uid: 'u1', classId: ref.id.slice(0, -3), active: true };
+          if (ref.id === 'lab-a_asprak-1') return { labId: 'lab-a', uid: 'asprak-1', active: true };
+          if (ref.id === 'legacy-id') return { classId: 'lab-a', uid: 'asprak-1', active: true };
+          if (ref.id === 'lab-a_old-uid') return { labId: 'lab-a', active: true };
         } }),
       }),
       arrayUnion: (...items) => items,
       arrayRemove: (...items) => items,
       query: (_collection, ...filters) => filters,
       where: (field, _operator, value) => [field, value],
-      getDocFromServer: async (ref) => ({ ref, data: () => ref.id === 'lab-a_old-uid' ? { active: true }
+      getDocFromServer: async (ref) => ({ ref, data: () => ref.id === 'lab-a_old-uid' ? { labId: 'lab-a', active: true }
         : ref.path.includes('/laboratories/') ? { courseId: 'course' } : undefined }),
-      getDocsFromServer: async (filters) => ({ docs: filters.length === 1 ? [
+      getDocsFromServer: async (filters) => ({ docs: filters.length === 1 && filters[0][1] === 'lab-a' ? [
         { id: 'lab-a', data: () => ({ labId: 'lab-a', praktikumId: 'course' }) },
       ] : [
         { ref: { id: 'lab-a_asprak-1' }, data: () => ({ labId: 'lab-a', uid: 'asprak-1', active: true }) },
         { ref: { id: 'legacy-id' }, data: () => ({ classId: 'lab-a', uid: 'asprak-1', active: true }) },
-        { ref: { id: 'another-lab' }, data: () => ({ labId: 'lab-b', classId: 'lab-a', uid: 'asprak-1', active: true }) },
+        { ref: { id: 'another-lab' }, data: () => ({ labId: 'lab-c', classId: 'lab-a', uid: 'asprak-1', active: true }) },
         { ref: { id: 'another-uid' }, data: () => ({ labId: 'lab-a', uid: 'other', active: true }) },
         { ref: { id: 'inactive' }, data: () => ({ labId: 'lab-a', uid: 'asprak-1', active: false }) },
       ].filter((item) => filters.every(([field, value]) => item.data()[field] === value)) }),
@@ -762,4 +765,40 @@ test('T-09..T-12: computes dashboard metrics and filters correctly for hari, min
     laboratories, sessions, classMembers, fines, filter: 'bulan', referenceDate: refDate,
   });
   assert.equal(metricsBulan.completedSessions.length, 1); // October session excluded from November
+});
+
+test('A-08 counts active members across scheduled classes once per laboratory', () => {
+  const laboratories = ['lab-b', 'lab-d'].map((id) => ({ id, courseId: 'ppk', aktif: true }));
+  const classes = ['ppk-a', 'ppk-b', 'ppk-c'].map((id) => ({ id, praktikumId: 'ppk' }));
+  const schedule = (kelasId, labId, options = {}) => ({ kelasId, labId, praktikumId: 'ppk', ...options });
+  const schedules = [
+    schedule('ppk-a', 'lab-b'), schedule('ppk-a', 'lab-b'), schedule('ppk-a', 'lab-d'),
+    schedule('ppk-b', 'lab-b'), schedule('ppk-b', 'lab-d', { archived: true }),
+    schedule('ppk-c', 'lab-b', { courseId: 'other' }), schedule('ppk-c', 'lab-d', { aktif: false }),
+  ];
+  const cohort = (classId, count) => Array.from({ length: count }, (_, i) => ({ classId, uid: classId + i, active: true }));
+  const a = cohort('ppk-a', 30);
+  const b = cohort('ppk-b', 25);
+  const getCounts = (classMembers, filter = 'hari') => calculateDashboardMetrics({
+    laboratories, classes, schedules, classMembers, filter, sessions: [],
+  }).labStatuses.map((status) => status.totalPraktikan);
+  assert.deepEqual(getCounts([...a, ...b, ...cohort('ppk-c', 20)]), [55, 30]);
+  assert.deepEqual(getCounts([...a, ...b.slice(1), { ...b[0], uid: a[0].uid }], 'bulan'), [54, 30]);
+  assert.deepEqual(getCounts([...a.slice(1), ...b, { ...a[0], active: false }, { ...a[0], classId: 'ppk-b' }]), [55, 29]);
+});
+
+test('A-09 Git ignores credential variants, keeps templates and preserves the Android EAS exception', () => {
+  const { spawnSync } = require('node:child_process');
+  const ignored = ['.env', '.ENV.production', '.envrc', 'app.env.prod', 'backend/.env.local',
+    'backend/custom-account.json', 'keys/device.pfx', 'credentials/example.json', 'google-services.json'];
+  const check = spawnSync('git', ['check-ignore', '--no-index', ...ignored], { encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr);
+  assert.deepEqual(check.stdout.trim().split(/\r?\n/), ignored);
+  const templates = spawnSync('git', ['check-ignore', '--no-index', '.env.example', 'backend/.env.example'], { encoding: 'utf8' });
+  assert.equal(templates.status, 1);
+  assert.equal(templates.stdout, '');
+  const eas = fs.readFileSync('.easignore', 'utf8').split(/\r?\n/).filter((line) => line && !line.startsWith('#'));
+  assert.ok(eas.includes('/backend'));
+  assert.ok(eas.includes('.[Ee][Nn][Vv]*'));
+  assert.ok(eas.indexOf('/google-services.json') < eas.indexOf('!/google-services.json'));
 });

@@ -17,8 +17,9 @@ yarn-debug.*
 yarn-error.*
 .DS_Store
 *.pem
-.env
-.env*.local
+.[Ee][Nn][Vv]*
+*.[Ee][Nn][Vv]
+*.[Ee][Nn][Vv].*
 !.env.example
 /google-services.json
 *firebase-adminsdk*.json
@@ -43,6 +44,8 @@ example
 .envrc
 .npmrc
 /credentials
+credentials/
+secrets/
 id_rsa
 id_ed25519
 *service*account*.json
