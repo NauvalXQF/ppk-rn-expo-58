@@ -46,8 +46,9 @@ export function RekapScreen() {
     entriesWithMembers.length > 0
       ? Math.round(totalRateSum / entriesWithMembers.length)
       : 0;
-  const hasNoAssignedLabs =
-    user?.peran === 'asprak' && (user.assignedLabIds?.length ?? 0) === 0;
+  const hasNoAssignedClasses =
+    user?.peran === 'asprak' &&
+    ((user.assignedClassIds ?? user.assignedLabIds)?.length ?? 0) === 0;
 
   return (
     <ScreenContainer variant="gradient">
@@ -85,7 +86,7 @@ export function RekapScreen() {
         </View>
       ) : null}
 
-      <AppText variant="title">Rekap kehadiran</AppText>
+      <AppText variant="title" weight="semibold">Rekap kehadiran</AppText>
 
       <View style={styles.tilesRow}>
         <StatTile
@@ -111,10 +112,10 @@ export function RekapScreen() {
 
       {sessionEntries.length === 0 ? (
         <EmptyState
-          title={hasNoAssignedLabs ? 'Belum Ada Penugasan Lab' : 'Belum Ada Sesi'}
+          title={hasNoAssignedClasses ? 'Belum Ada Penugasan Kelas' : 'Belum Ada Sesi'}
           description={
-            hasNoAssignedLabs
-              ? 'Akun Asprak Anda belum ditugaskan ke laboratorium mana pun. Hubungi Aslab untuk penugasan.'
+            hasNoAssignedClasses
+              ? 'Akun Asprak Anda belum ditugaskan ke kelas mana pun. Hubungi Aslab untuk penugasan.'
               : 'Belum ada sesi untuk direkap.'
           }
         />

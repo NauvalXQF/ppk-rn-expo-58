@@ -8,7 +8,16 @@ const { outputText } = ts.transpileModule(readFileSync('src/services/payments/pa
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 });
 new Function('exports', outputText)(moduleFixture.exports);
-const { isSandboxCheckout, isSandboxCheckoutNavigation, isPaymentId, resolvePaymentApiOrigin, resolvePaymentNotificationRoute, toIso } = moduleFixture.exports;
+const {
+  getNgrokBypassHeaders,
+  isNgrokOrigin,
+  isSandboxCheckout,
+  isSandboxCheckoutNavigation,
+  isPaymentId,
+  resolvePaymentApiOrigin,
+  resolvePaymentNotificationRoute,
+  toIso,
+} = moduleFixture.exports;
 
 test('P3 checkout trusts the exact Sandbox host and HTTPS only', () => {
   assert.equal(isSandboxCheckout('https://app.sandbox.midtrans.com/snap/v2/checkout'), true);
@@ -103,4 +112,70 @@ test('P3 fine notice queued during an outage is replayed after process restart o
   await Promise.all([restarted.drain('owner'), restarted.drain('owner')]);
   assert.deepEqual(sent, [['owner', 'session_owner']]);
   assert.equal(values.size, 0);
+});
+
+test('ngrok bypass headers are attached only for ngrok tunnel hostnames', async () => {
+  for (const origin of [
+    'https://abc-123.ngrok-free.app',
+    'https://dev-456.ngrok-free.dev',
+    'https://legacy-789.ngrok.io',
+  ]) {
+    assert.equal(isNgrokOrigin(origin), true);
+    assert.deepEqual(getNgrokBypassHeaders(origin), { 'ngrok-skip-browser-warning': 'true' });
+  }
+  for (const origin of [
+    'https://api.example.test',
+    'https://evil-ngrok.io',
+    'https://ngrok.io',
+    'http://localhost:3000',
+    'not-a-url',
+  ]) {
+    assert.equal(isNgrokOrigin(origin), false);
+    assert.deepEqual(getNgrokBypassHeaders(origin), {});
+  }
+
+  const practicumApiModule = { exports: {} };
+  const practicumApiCode = ts.transpileModule(readFileSync('src/services/practicumApi.ts', 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const captured = [];
+  const apiMocks = {
+    '@/services/payments/paymentData': moduleFixture.exports,
+    '@/config/firebase': {
+      getFirebaseAuth: () => ({
+        currentUser: { uid: 'uid-1', getIdToken: async () => 'id-token' },
+      }),
+    },
+  };
+  const fakeFetch = async (url, init) => {
+    captured.push({ url, method: init.method, headers: init.headers });
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  const prevUrl = process.env.EXPO_PUBLIC_API_BASE_URL;
+  try {
+    new Function('require', 'exports', 'fetch', practicumApiCode)(
+      (id) => apiMocks[id],
+      practicumApiModule.exports,
+      fakeFetch,
+    );
+    const { requestPracticumApi } = practicumApiModule.exports;
+
+    process.env.EXPO_PUBLIC_API_BASE_URL = 'https://ppk-demo.ngrok-free.app';
+    await requestPracticumApi('uid-1', 'attendance-history');
+    await requestPracticumApi('uid-1', 'attendance', { sessionId: 'sesi-1' });
+
+    process.env.EXPO_PUBLIC_API_BASE_URL = 'https://backend.example.test';
+    await requestPracticumApi('uid-1', 'notification-inbox');
+
+    assert.equal(captured.length, 3);
+    assert.equal(captured[0].method, 'GET');
+    assert.equal(captured[0].headers['ngrok-skip-browser-warning'], 'true');
+    assert.equal(captured[1].method, 'POST');
+    assert.equal(captured[1].headers['ngrok-skip-browser-warning'], 'true');
+    assert.equal(captured[2].method, 'GET');
+    assert.equal(captured[2].headers['ngrok-skip-browser-warning'], undefined);
+  } finally {
+    if (prevUrl === undefined) delete process.env.EXPO_PUBLIC_API_BASE_URL;
+    else process.env.EXPO_PUBLIC_API_BASE_URL = prevUrl;
+  }
 });

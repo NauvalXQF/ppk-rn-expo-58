@@ -17,7 +17,6 @@ import { BulkInsertModal } from '@/features/aslab/BulkInsertModal';
 import { ManageAsprakModal } from '@/features/aslab/ManageAsprakModal';
 import { MemberTransferModal } from '@/features/aslab/MemberTransferModal';
 import { LabManagementModal } from '@/features/maps/LabManagementModal';
-import { PracticumCrudSection } from '@/features/practicum/PracticumCrudSection';
 import { useLaboratoryData } from '@/features/maps/useMapsData';
 import { NotificationBell } from '@/features/notifications/NotificationBell';
 import type { BulkType } from '@/services/aslab/bulkCsvService';
@@ -28,6 +27,7 @@ import { Redirect } from 'expo-router';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import {
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -118,8 +118,9 @@ export default function KelolaLabScreen() {
     activeLabs.find((l: Laboratory) => l.id === selectedLabId) ?? activeLabs[0];
   const targetCourse = availableCourses.find((course) => course.id === currentLab?.courseId);
   const creationCourse = selectedCourse ?? (availableCourses.length === 1 ? availableCourses[0] : undefined);
-  const bulkCourse = bulkModalType === 'laboratorium' ? creationCourse : targetCourse;
-  const transferCourse = selectedCourse ?? targetCourse;
+  const classActionCourse = creationCourse ?? targetCourse;
+  const bulkCourse = bulkModalType === 'laboratorium' ? creationCourse : classActionCourse;
+  const transferCourse = classActionCourse;
   const transferLabs = transferCourse ? activeLaboratories(laboratories, transferCourse.id) : [];
   const editingLab = laboratories.find((lab) => lab.id === editingLabId);
 
@@ -132,10 +133,10 @@ export default function KelolaLabScreen() {
     return false;
   }
 
-  function checkTargetLab() {
+  function checkTargetCourse() {
     if (!checkCourseCatalog()) return false;
-    if (currentLab && targetCourse) return true;
-    setActionError('Pilih laboratorium yang tertaut ke mata kuliah aktif.');
+    if (classActionCourse) return true;
+    setActionError('Pilih mata kuliah terlebih dahulu untuk mengelola kelas dan anggota.');
     return false;
   }
 
@@ -146,7 +147,7 @@ export default function KelolaLabScreen() {
         setActionError('Pilih filter mata kuliah untuk menentukan tujuan impor laboratorium.');
         return;
       }
-    } else if (!checkTargetLab()) return;
+    } else if (!checkTargetCourse()) return;
     setFeedbackSuccess(null);
     setBulkModalType(type);
   }
@@ -203,7 +204,11 @@ export default function KelolaLabScreen() {
         {/* 1. Pemilih Mata Kuliah */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Mata Kuliah</Text>
-          <View style={styles.courseChipRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.courseChipRow}
+          >
             <FilterChip label="Semua" active={!selectedCourse} onPress={() => { setSelectedCourseId(undefined); setActionError(null); }} />
             {availableCourses.map((course) => (
               <FilterChip
@@ -213,7 +218,7 @@ export default function KelolaLabScreen() {
                 onPress={() => { setSelectedCourseId(course.id); setActionError(null); }}
               />
             ))}
-          </View>
+          </ScrollView>
         </View>
 
         {/* 2. Daftar Laboratorium Aktif */}
@@ -241,55 +246,51 @@ export default function KelolaLabScreen() {
                   <AppCard
                     key={lab.id}
                     variant="glass"
+                    onPress={() => setSelectedLabId(lab.id)}
                     style={[styles.labItemCard, isCurrent && styles.labItemCardSelected]}
                   >
-                    <TouchableOpacity
-                      activeOpacity={0.75}
-                      onPress={() => setSelectedLabId(lab.id)}
-                    >
-                      <View style={styles.labCardHeader}>
-                        <View style={styles.labTitleRow}>
-                          <Text style={styles.labName}>{lab.nama}</Text>
-                          {isCurrent ? (
-                            <View style={styles.selectedPill}>
-                              <Text style={styles.selectedPillText}>Dipilih</Text>
-                            </View>
-                          ) : null}
-                          <TouchableOpacity
-                            hitSlop={8}
-                            onPress={() => handleOpenEditLab(lab.id)}
-                            style={styles.editIconBtn}
-                          >
-                            <AppIcon name="sliders" size={14} color={Colors.primary} />
-                          </TouchableOpacity>
-                        </View>
+                    <View style={styles.labCardHeader}>
+                      <View style={styles.labTitleRow}>
+                        <Text style={styles.labName}>{lab.nama}</Text>
+                        {isCurrent ? (
+                          <View style={styles.selectedPill}>
+                            <Text style={styles.selectedPillText}>Dipilih</Text>
+                          </View>
+                        ) : null}
+                        <TouchableOpacity
+                          hitSlop={8}
+                          onPress={() => handleOpenEditLab(lab.id)}
+                          style={styles.editIconBtn}
+                        >
+                          <AppIcon name="sliders" size={14} color={Colors.primary} />
+                        </TouchableOpacity>
                       </View>
+                    </View>
 
-                      <View style={styles.kvContainer}>
-                        <View style={styles.kvRow}>
-                          <Text style={styles.kvKey}>Mata Kuliah</Text>
-                          <Text style={styles.kvVal}>
-                            {linkedCourse ? `${linkedCourse.kode}${linkedCourse.aktif ? '' : ' (nonaktif)'}`
-                              : lab.courseId ? 'Belum terverifikasi' : 'Belum ditetapkan'}
-                          </Text>
-                        </View>
-                        <View style={styles.kvRow}>
-                          <Text style={styles.kvKey}>Lokasi</Text>
-                          <Text style={styles.kvVal}>{lab.gedung || 'Belum diatur'}</Text>
-                        </View>
-                        <View style={styles.kvRow}>
-                          <Text style={styles.kvKey}>Radius Geofence</Text>
-                          <Text style={styles.kvVal}>{lab.radiusMeters} meter</Text>
-                        </View>
-                        <View style={[styles.kvRow, styles.kvRowLast]}>
-                          <Text style={styles.kvKey}>Toleransi & Denda</Text>
-                          <Text style={styles.kvVal}>
-                            {lab.gracePeriodMinutes ?? 15} mnt · Rp
-                            {(lab.lateFineAmount ?? 10000).toLocaleString('id-ID')}
-                          </Text>
-                        </View>
+                    <View style={styles.kvContainer}>
+                      <View style={styles.kvRow}>
+                        <Text style={styles.kvKey}>Mata Kuliah</Text>
+                        <Text style={styles.kvVal}>
+                          {linkedCourse ? `${linkedCourse.kode}${linkedCourse.aktif ? '' : ' (nonaktif)'}`
+                            : lab.courseId ? 'Belum terverifikasi' : 'Belum ditetapkan'}
+                        </Text>
                       </View>
-                    </TouchableOpacity>
+                      <View style={styles.kvRow}>
+                        <Text style={styles.kvKey}>Lokasi</Text>
+                        <Text style={styles.kvVal}>{lab.gedung || 'Belum diatur'}</Text>
+                      </View>
+                      <View style={styles.kvRow}>
+                        <Text style={styles.kvKey}>Radius Geofence</Text>
+                        <Text style={styles.kvVal}>{lab.radiusMeters} meter</Text>
+                      </View>
+                      <View style={[styles.kvRow, styles.kvRowLast]}>
+                        <Text style={styles.kvKey}>Toleransi & Denda</Text>
+                        <Text style={styles.kvVal}>
+                          {lab.gracePeriodMinutes ?? 15} mnt · Rp
+                          {(lab.lateFineAmount ?? 10000).toLocaleString('id-ID')}
+                        </Text>
+                      </View>
+                    </View>
                   </AppCard>
                 );
               })}
@@ -315,9 +316,9 @@ export default function KelolaLabScreen() {
               iconColor={Colors.text}
               title="Impor Daftar Praktikan"
               subtitle={
-                currentLab
-                  ? `Target: ${currentLab.nama}`
-                  : 'Daftarkan praktikan ke lab terpilih'
+                classActionCourse
+                  ? `Daftarkan praktikan ke kelas ${classActionCourse.kode}`
+                  : 'Pilih mata kuliah lalu pilih kelas tujuan'
               }
               onPress={() => openBulkModal('praktikan')}
             />
@@ -325,14 +326,14 @@ export default function KelolaLabScreen() {
               icon="user"
               iconBg={Colors.neutralSoft}
               iconColor={Colors.text}
-              title="Kelola Asprak Lab (Satuan)"
+              title="Kelola Asprak Kelas (Satuan)"
               subtitle={
-                currentLab
-                  ? `Tambah/copot Asprak di ${currentLab.nama}`
-                  : 'Pilih laboratorium terlebih dahulu'
+                classActionCourse
+                  ? `Tambah/copot Asprak per kelas di ${classActionCourse.kode}`
+                  : 'Pilih mata kuliah terlebih dahulu'
               }
               onPress={() => {
-                if (checkTargetLab()) setManageAsprakVisible(true);
+                if (checkTargetCourse()) setManageAsprakVisible(true);
               }}
             />
             <ToolRow
@@ -341,9 +342,9 @@ export default function KelolaLabScreen() {
               iconColor={Colors.text}
               title="Impor Penugasan Asprak"
               subtitle={
-                currentLab
-                  ? `Target: ${currentLab.nama}`
-                  : 'Tugaskan asprak ke lab terpilih'
+                classActionCourse
+                  ? `Tugaskan Asprak ke kelas ${classActionCourse.kode} via CSV`
+                  : 'Pilih mata kuliah lalu pilih kelas tujuan'
               }
               onPress={() => openBulkModal('asprak')}
             />
@@ -351,18 +352,15 @@ export default function KelolaLabScreen() {
               icon="repeat"
               iconBg={Colors.neutralSoft}
               iconColor={Colors.text}
-              title="Transfer Anggota Antar Lab"
-              subtitle="Pindahkan tanpa ubah jadwal"
+              title="Transfer Anggota Antar Kelas"
+              subtitle="Pindahkan Praktikan/Asprak tanpa ubah jadwal"
               onPress={() => {
-                if (checkTargetLab()) setTransferModalVisible(true);
+                if (checkTargetCourse()) setTransferModalVisible(true);
               }}
               last={true}
             />
           </AppCard>
         </View>
-
-        {/* 4. Pengelolaan Kelas, Peserta, Jadwal, dan Sesi */}
-        <PracticumCrudSection />
       </View>
 
       {/* Bulk Insert Modal */}
@@ -393,13 +391,12 @@ export default function KelolaLabScreen() {
       ) : null}
 
       {/* Manage Asprak Modal */}
-      {manageAsprakVisible && pengguna && currentLab && targetCourse ? (
+      {manageAsprakVisible && pengguna && classActionCourse ? (
         <ManageAsprakModal
           visible={manageAsprakVisible}
           actor={pengguna}
-          labId={currentLab.id}
-          labNama={currentLab.nama}
-          courseId={targetCourse.id}
+          courseId={classActionCourse.id}
+          courseNama={classActionCourse.nama}
           onClose={() => setManageAsprakVisible(false)}
           onSuccess={handleSuccess}
         />
@@ -461,8 +458,8 @@ const styles = StyleSheet.create({
   },
   courseChipRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: Spacing.xs,
+    gap: Spacing.sm,
+    paddingVertical: 2,
   },
   labsList: {
     gap: Spacing.sm,

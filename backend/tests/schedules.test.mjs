@@ -67,10 +67,10 @@ test('authenticated schedule API serializes writes and checks the entire calenda
       'laboratories/lab-b': { nama: 'Lab B', aktif: true, courseId: 'course-b' },
       'laboratories/lab-c': { nama: 'Lab C', aktif: true, courseId: 'course-a' },
       'laboratories/lab-d': { nama: 'Lab D', aktif: true, courseId: 'course-a' },
-      'labAssignments/class-a_asprak': { uid: 'asprak', classId: 'class-a', labId: 'class-a', courseId: 'course-a', active: true },
-      'sessions/catalog-visible': { labId: 'class-a', classId: 'class-other' },
+      'classAssignments/class-a_asprak': { uid: 'asprak', classId: 'class-a', courseId: 'course-a', active: true },
+      'sessions/catalog-visible': { labId: 'class-a', classId: 'class-a' },
       'sessions/catalog-outside': { labId: 'lab-c', classId: 'class-c' },
-      'classMembers/class-other_roster-student': { classId: 'class-other', uid: 'roster-student', nama: 'Student', nim: '10', active: true },
+      'classMembers/class-a_roster-student': { classId: 'class-a', uid: 'roster-student', nama: 'Student', nim: '10', active: true },
       'classMembers/class-c_hidden-student': { classId: 'class-c', uid: 'hidden-student', nama: 'Hidden', nim: '11', active: true },
     };
     t.after(async () => {
@@ -120,7 +120,7 @@ test('authenticated schedule API serializes writes and checks the entire calenda
 
     await expectError({}, 401, 'UNAUTHENTICATED', null);
     await expectError({}, 403, 'FORBIDDEN', 'student');
-    await expectError({ classId: 'class-b', labId: 'lab-b' }, 403, 'SCHEDULE_LAB_FORBIDDEN', 'asprak');
+    await expectError({ classId: 'class-b', labId: 'lab-b' }, 403, 'SCHEDULE_CLASS_FORBIDDEN', 'asprak');
     await expectError({ classId: 'class-b', labId: 'class-a' }, 409, 'SCHEDULE_LAB_REQUIRED');
     await expectError({ labId: undefined }, 409, 'SCHEDULE_LAB_REQUIRED');
     await expectError({ hari: 'holiday' }, 400, 'INVALID_INPUT');
@@ -138,42 +138,41 @@ test('authenticated schedule API serializes writes and checks the entire calenda
     }
     const first = await save({ hari: '  rAbU  ' }, 'asprak');
     assert.equal(first.hari, 'Rabu');
-    await expectError({ labId: 'lab-c' }, 403, 'SCHEDULE_LAB_FORBIDDEN', 'asprak');
-    await expectError({ id: first.id, labId: 'lab-c' }, 403, 'SCHEDULE_LAB_FORBIDDEN', 'asprak');
-    const assignment = db.doc('labAssignments/class-a_asprak');
+    await expectError({ classId: 'class-other', labId: 'class-a' }, 403, 'SCHEDULE_CLASS_FORBIDDEN', 'asprak');
+    const assignment = db.doc('classAssignments/class-a_asprak');
     await assignment.update({ active: false });
-    await expectError({ hari: 'Selasa' }, 403, 'SCHEDULE_LAB_FORBIDDEN', 'asprak');
-    await assignment.set({ uid: 'asprak', classId: 'class-a', courseId: 'course-a', active: true });
-    await expectError({ hari: 'Selasa' }, 403, 'SCHEDULE_LAB_FORBIDDEN', 'asprak');
-    await assignment.set(fixtures['labAssignments/class-a_asprak']);
+    await expectError({ hari: 'Selasa' }, 403, 'SCHEDULE_CLASS_FORBIDDEN', 'asprak');
+    await assignment.set(fixtures['classAssignments/class-a_asprak']);
     const catalog = await request({ action: 'classes' }, 'asprak', {});
     assert.equal(catalog.status, 200);
-    assert.deepEqual(catalog.body.classes.map(({ id }) => id).sort(), ['class-a', 'class-c', 'class-d', 'class-other']);
+    assert.deepEqual(catalog.body.classes.map(({ id }) => id).sort(), ['class-a']);
+    assert.deepEqual(catalog.body.classIds, ['class-a']);
     assert.deepEqual(catalog.body.legacySchedules, []);
     assert.deepEqual(catalog.body.legacySessions, []);
     assert.deepEqual(catalog.body.members.map(({ id }) => id), ['roster-student']);
-    const secondAssignment = db.doc('labAssignments/lab-c_asprak');
+    assert.deepEqual(catalog.body.schedulingLabIds, ['class-a', 'lab-c', 'lab-d']);
+    const secondAssignment = db.doc('classAssignments/class-c_asprak');
     try {
-      await secondAssignment.set({ uid: 'asprak', labId: 'lab-c', courseId: 'course-a', active: true });
-      const multiLab = await request({ action: 'classes' }, 'asprak', {});
-      assert.deepEqual(multiLab.body.schedulingLabIds, ['class-a', 'lab-c']);
-      assert.deepEqual(multiLab.body.members.map(({ id }) => id).sort(), ['hidden-student', 'roster-student']);
-      const saved = await save({ classId: 'class-c', labId: 'lab-c', hari: 'Senin' }, 'asprak');
-      assert.equal(saved.labId, 'lab-c');
+      await secondAssignment.set({ uid: 'asprak', classId: 'class-c', courseId: 'course-a', active: true });
+      const multiClass = await request({ action: 'classes' }, 'asprak', {});
+      assert.deepEqual(multiClass.body.classIds, ['class-a', 'class-c']);
+      assert.deepEqual(multiClass.body.members.map(({ id }) => id).sort(), ['hidden-student', 'roster-student']);
+      const saved = await save({ classId: 'class-c', labId: 'lab-d', hari: 'Senin' }, 'asprak');
+      assert.equal(saved.labId, 'lab-d');
       assert.equal((await request({ action: 'archive', id: saved.id }, 'asprak', {})).status, 200);
     } finally {
       await secondAssignment.delete();
     }
     await expectError({ action: 'classes' }, 403, 'FORBIDDEN', 'asprak');
-    const independent = await save({ classId: 'class-other', hari: 'Jumat' }, 'asprak');
+    const independent = await save({ classId: 'class-other', hari: 'Jumat' }, 'aslab');
     assert.equal(independent.labId, 'class-a');
     assert.equal(independent.kelasId, 'class-other');
-    const legacyClassInAnotherLab = await save({ classId: 'class-c', hari: 'Sabtu' }, 'asprak');
+    const legacyClassInAnotherLab = await save({ classId: 'class-c', hari: 'Sabtu' }, 'aslab');
     assert.equal(legacyClassInAnotherLab.labId, 'class-a');
-    await expectError({ classId: 'class-d', hari: 'Sabtu' }, 409, 'SCHEDULE_CONFLICT', 'asprak');
+    await expectError({ classId: 'class-d', hari: 'Sabtu' }, 409, 'SCHEDULE_CONFLICT', 'aslab');
     await expectError({ classId: 'class-c', labId: 'lab-c', hari: 'Sabtu' }, 409, 'SCHEDULE_CLASS_CONFLICT');
     for (const id of [independent.id, legacyClassInAnotherLab.id]) {
-      assert.equal((await request({ action: 'archive', id }, 'asprak', {})).status, 200);
+      assert.equal((await request({ action: 'archive', id }, 'aslab', {})).status, 200);
     }
     await db.doc('classes/class-c').update({ aktif: false });
     await expectError({ classId: 'class-c', hari: 'Sabtu' }, 409, 'CLASS_INVALID');
@@ -188,7 +187,8 @@ test('authenticated schedule API serializes writes and checks the entire calenda
     await save({ classId: 'class-other', labId: 'lab-c', jamMulai: '10:00', jamSelesai: '12:00' });
     const nonOverlap = await save({ labId: 'lab-c', jamMulai: '15:00', jamSelesai: '16:00' });
     await expectError({ id: nonOverlap.id, labId: 'lab-c', jamMulai: '11:00', jamSelesai: '12:00' }, 409, 'SCHEDULE_CLASS_CONFLICT');
-    assert.equal((await request({ action: 'archive', id: nonOverlap.id }, 'asprak', {})).body.error.code, 'SCHEDULE_LAB_FORBIDDEN');
+    const otherClassSchedule = await save({ classId: 'class-other', labId: 'lab-c', jamMulai: '16:00', jamSelesai: '17:00' });
+    assert.equal((await request({ action: 'archive', id: otherClassSchedule.id }, 'asprak', {})).body.error.code, 'SCHEDULE_CLASS_FORBIDDEN');
     await expectError({ id: first.id, classId: 'class-b', labId: 'lab-b' }, 400, 'INVALID_INPUT');
     for (const patch of [{ hari: 'RABU' }, { jamMulai: '11:00', jamSelesai: '13:00' },
       { jamMulai: '09:00', jamSelesai: '13:00' }]) {

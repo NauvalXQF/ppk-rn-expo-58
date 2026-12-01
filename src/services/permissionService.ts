@@ -143,11 +143,15 @@ export function filterLeavesForActor(
     const sessions = new Map(actor.sessionScopes.map(({ id, classId }) => [id, classId]));
     return requests.filter((item) => sessions.get(item.sessionId) === item.classId);
   }
-  const allowedLabIds = new Set(
-    ((actor.role === 'aslab' ? actor.classIds : actor.assignedLabIds) ?? []).map((id) => id.trim()).filter(Boolean),
+  const rawScope =
+    actor.role === 'aslab'
+      ? actor.classIds
+      : (actor.assignedClassIds ?? actor.assignedLabIds);
+  const allowedClassIds = new Set(
+    (rawScope ?? []).map((id) => id.trim()).filter(Boolean),
   );
-  if (allowedLabIds.size === 0) return [];
-  return requests.filter((item) => allowedLabIds.has(item.classId));
+  if (allowedClassIds.size === 0) return [];
+  return requests.filter((item) => allowedClassIds.has(item.classId));
 }
 
 function normalizeTimestampValue(raw: unknown): string | null {
@@ -666,8 +670,12 @@ export function subscribeAsistenLeaves(
   }
 
   if (actor.role === 'asprak' || actor.role === 'aslab') {
+    const rawScope =
+      actor.role === 'aslab'
+        ? actor.classIds
+        : (actor.assignedClassIds ?? actor.assignedLabIds);
     const classIds = Array.from(
-      new Set(((actor.role === 'aslab' ? actor.classIds : actor.assignedLabIds) ?? []).map((id) => id.trim()).filter(Boolean)),
+      new Set((rawScope ?? []).map((id) => id.trim()).filter(Boolean)),
     );
     if (classIds.length === 0) {
       onData([]);

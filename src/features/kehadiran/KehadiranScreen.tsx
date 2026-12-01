@@ -208,7 +208,7 @@ export function KehadiranScreen() {
         </View>
       </View>
 
-      <AppText variant="title" style={styles.pageTitle}>
+      <AppText variant="title" weight="semibold" style={styles.pageTitle}>
         Kehadiran saya
       </AppText>
 

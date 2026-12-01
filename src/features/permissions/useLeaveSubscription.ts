@@ -19,11 +19,11 @@ export function useLeaveSubscription(
   repository: PermissionRepository = defaultPermissionRepository,
   live?: { requests: LeaveRequest[]; loading: boolean },
 ) {
-  const assignedLabsKey = (actor.assignedLabIds ?? [])
+  const assignedClassesKey = (actor.assignedClassIds ?? actor.assignedLabIds ?? [])
     .slice()
     .sort()
     .join(',');
-  const currentKey = `${mode}:${actor.role}:${actor.uid}:${assignedLabsKey}`;
+  const currentKey = `${mode}:${actor.role}:${actor.uid}:${assignedClassesKey}`;
   const classIdsKey = JSON.stringify(actor.classIds ?? []);
   const subscribeLocally = live === undefined;
   const [state, setState] = useState<SubscriptionState | null>(null);
@@ -35,13 +35,16 @@ export function useLeaveSubscription(
       role: actor.role,
       displayName: actor.displayName,
       classIds: JSON.parse(classIdsKey) as string[],
-      ...(assignedLabsKey
-        ? { assignedLabIds: assignedLabsKey.split(',').filter(Boolean) }
+      ...(assignedClassesKey
+        ? {
+            assignedClassIds: assignedClassesKey.split(',').filter(Boolean),
+            assignedLabIds: assignedClassesKey.split(',').filter(Boolean),
+          }
         : actor.role === 'asprak'
-          ? { assignedLabIds: [] }
+          ? { assignedClassIds: [], assignedLabIds: [] }
           : {}),
     }),
-    [actor.uid, actor.role, actor.displayName, assignedLabsKey, classIdsKey],
+    [actor.uid, actor.role, actor.displayName, assignedClassesKey, classIdsKey],
   );
 
   useEffect(() => {

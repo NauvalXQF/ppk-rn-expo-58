@@ -160,9 +160,9 @@ export function selectJadwalUntukPengguna(state: AppState): Jadwal[] {
   if (!user) return [];
   if (user.peran === 'aslab' || user.peran === 'asisten') return [...list];
   if (user.peran === 'asprak') {
-    const allowedLabs = new Set(user.assignedLabIds ?? []);
-    if (allowedLabs.size === 0) return [];
-    return list.filter((j) => allowedLabs.has(j.labId ?? j.kelasId));
+    const allowedClasses = new Set(user.assignedClassIds ?? user.assignedLabIds ?? []);
+    if (allowedClasses.size === 0) return [];
+    return list.filter((j) => allowedClasses.has(j.kelasId));
   }
   const classIds = getPraktikanClassIds(user);
   return list.filter((j) => classIds.includes(j.kelasId));
@@ -177,11 +177,11 @@ export function selectSesiUntukPengguna(state: AppState): Sesi[] {
   } else if (user.peran === 'aslab' || user.peran === 'asisten') {
     daftarSesi = [...state.sesi];
   } else if (user.peran === 'asprak') {
-    const allowedLabs = new Set(user.assignedLabIds ?? []);
+    const allowedClasses = new Set(user.assignedClassIds ?? user.assignedLabIds ?? []);
     daftarSesi =
-      allowedLabs.size === 0
+      allowedClasses.size === 0
         ? []
-        : state.sesi.filter((s) => allowedLabs.has(s.labId ?? s.kelasId));
+        : state.sesi.filter((s) => allowedClasses.has(s.kelasId));
   } else {
     const classIds = getPraktikanClassIds(user);
     daftarSesi = state.sesi.filter((s) => classIds.includes(s.kelasId));

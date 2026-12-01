@@ -129,7 +129,7 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: FontSize.xl,
-    fontFamily: FontFamily.medium,
+    fontFamily: FontFamily.semibold,
     color: Colors.text,
   },
   subtitle: {

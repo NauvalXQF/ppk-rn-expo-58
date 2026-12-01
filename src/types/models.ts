@@ -1,3 +1,4 @@
+import type { LeaveRequest } from '@/features/permissions/types';
 import type { LateStatus } from '@/types/fine';
 
 export type Peran = 'praktikan' | 'asprak' | 'aslab' | 'asisten';
@@ -23,6 +24,7 @@ export interface Asprak {
   nama: string;
   nip: string;
   email?: string;
+  assignedClassIds?: string[];
   assignedLabIds?: string[];
 }
 
@@ -97,6 +99,7 @@ export interface Kelas {
   praktikumId: string;
   asistenId?: string;
   labId?: string;
+  asprakUids?: string[];
   aktif?: boolean;
   archived?: boolean;
 }
@@ -306,4 +309,3 @@ export interface DetailSesi {
   presensiSaya: Presensi | null;
   rekap: RekapSesi;
 }
-import type { LeaveRequest } from '@/features/permissions/types';

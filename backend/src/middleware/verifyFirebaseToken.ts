@@ -6,6 +6,7 @@ export interface AuthenticatedUser {
   uid: string;
   role: 'praktikan' | 'asprak' | 'aslab';
   managedCourseIds: string[];
+  assignedClassIds: string[];
   assignedLabIds: string[];
 }
 
@@ -41,6 +42,8 @@ export function verifyFirebaseToken(identity: FirebaseIdentityAdapter): RequestH
       role,
       managedCourseIds: role === 'aslab' && 'managedCourseIds' in profile
         ? scopeIds(profile.managedCourseIds) : [],
+      assignedClassIds: role === 'asprak' && 'assignedClassIds' in profile
+        ? scopeIds(profile.assignedClassIds) : [],
       assignedLabIds: role === 'asprak' && 'assignedLabIds' in profile
         ? scopeIds(profile.assignedLabIds) : [],
     };

@@ -141,7 +141,6 @@ export async function setupAndroidNotificationChannel(): Promise<void> {
         importance: AndroidImportance.MAX,
         vibrationPattern: [0, 250, 250, 250],
         lightColor: '#1A56DB',
-        sound: 'default',
         enableVibrate: true,
       },
     );
@@ -260,7 +259,14 @@ export async function acquireDevicePushToken(
       canAskAgain: perm.canAskAgain,
     };
   } catch (err) {
-    const detail = err instanceof Error ? err.message : 'Gagal mengambil token push.';
+    const raw = err instanceof Error ? err.message : '';
+    const isMissingFcmConfig =
+      /Firebase Messaging|Default FirebaseApp is not initialized|googleServicesFile/i.test(
+        raw,
+      );
+    const detail = isMissingFcmConfig
+      ? 'Notifikasi in-app aktif. Push notifikasi latar belakang memerlukan build aplikasi dengan konfigurasi Firebase (FCM).'
+      : raw || 'Gagal mengambil token push.';
     return {
       token: null,
       platform,

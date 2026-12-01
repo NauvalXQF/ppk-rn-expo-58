@@ -70,7 +70,6 @@ export function PracticumCrudSection() {
     loading,
     error,
     isRemote,
-    schedulingLabIds,
     simpanKelas,
     hapusKelas,
     simpanPeserta,
@@ -185,7 +184,6 @@ export function PracticumCrudSection() {
     });
   }, [canManageAll, effectiveTab, expanded, isRemote]);
 
-  const staffLabScope = JSON.stringify(state.currentUser?.peran === 'asprak' ? schedulingLabIds : null);
   useEffect(() => {
     if (!isRemote || !isStaffUserActor || !expanded) {
       return;
@@ -202,7 +200,6 @@ export function PracticumCrudSection() {
         () => {
           if (active) setLabsLoaded(true);
         },
-        (JSON.parse(staffLabScope) as string[] | null) ?? undefined,
       );
     } catch {
       queueMicrotask(() => {
@@ -213,16 +210,12 @@ export function PracticumCrudSection() {
       active = false;
       unsubscribe?.();
     };
-  }, [expanded, isRemote, isStaffUserActor, staffLabScope]);
+  }, [expanded, isRemote, isStaffUserActor]);
 
   const labsForClass = (classId: string) => {
     if (!isRemote) return laboratories;
     const courseId = state.kelas.find((kelas) => kelas.id === classId)?.praktikumId;
-    const scoped = laboratories.filter((lab) => lab.courseId && lab.courseId === courseId);
-    if (state.currentUser?.peran === 'asprak') {
-      return scoped.filter((lab) => schedulingLabIds.includes(lab.id));
-    }
-    return scoped;
+    return laboratories.filter((lab) => lab.courseId && lab.courseId === courseId);
   };
   const scheduleLabs = labsForClass(activeKelasJadwal);
   const matchingSessionSchedules = (state.jadwal ?? []).filter((item) => item.kelasId === activeKelasSesi);
@@ -625,14 +618,14 @@ export function PracticumCrudSection() {
 
   return (
     <>
-      <AppCard style={styles.card}>
-        <Pressable
-          onPress={() => {
-            setViewMode('list');
-            setExpanded(true);
-          }}
-          style={styles.topHeader}
-        >
+      <AppCard
+        style={styles.card}
+        onPress={() => {
+          setViewMode('list');
+          setExpanded(true);
+        }}
+      >
+        <View style={styles.topHeader}>
           <View style={styles.titleWrap}>
             <Text style={styles.title}>
               {canManageAll ? 'Kelola Praktikum & Sesi' : 'Kelola Sesi & Jadwal'}
@@ -646,7 +639,7 @@ export function PracticumCrudSection() {
           <View style={styles.toggleBtn}>
             <Text style={styles.toggleBtnText}>Kelola</Text>
           </View>
-        </Pressable>
+        </View>
       </AppCard>
 
       <Modal

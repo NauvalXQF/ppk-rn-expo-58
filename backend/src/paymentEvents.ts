@@ -12,12 +12,21 @@ export function paymentEventId(type: PaymentEvent, fineId: string, orderId?: str
   return type + '_' + createHash('sha256').update(type === 'payment_failed' ? orderId ?? fineId : fineId).digest('hex');
 }
 
-export function enqueuePaymentEvent(tx: Transaction, db: Firestore, type: PaymentEvent, uid: string, fineId: string, orderId?: string, labId?: string) {
+export function enqueuePaymentEvent(
+  tx: Transaction, db: Firestore, type: PaymentEvent, uid: string, fineId: string,
+  orderId?: string, labId?: string, classId?: string,
+) {
   const id = paymentEventId(type, fineId, orderId);
   const [title, body] = messages[type];
   const payload = { recipientUid: uid, type, title, body,
     data: { type, screen: 'denda', fineId, recipientUid: uid, ...(orderId ? { orderId } : {}),
       notificationId: id, tab: type === 'fine_created' ? 'aktif' : 'riwayat' } };
-  tx.create(db.doc('notifications/' + id), { ...payload, ...(labId ? { labId } : {}), status: 'sent', createdAt: FieldValue.serverTimestamp() });
+  tx.create(db.doc('notifications/' + id), {
+    ...payload,
+    ...(labId ? { labId } : {}),
+    ...(classId ? { classId } : {}),
+    status: 'sent',
+    createdAt: FieldValue.serverTimestamp(),
+  });
   tx.create(db.doc('notificationOutbox/' + id), { ...payload, state: 'queued', nextAt: Timestamp.now() });
 }

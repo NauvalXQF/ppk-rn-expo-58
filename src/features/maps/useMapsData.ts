@@ -4,7 +4,7 @@ import { subscribeLaboratories, type LaboratorySnapshot } from '@/services/maps/
 import { getLabActivities, type LabSchedule, type LabSession } from '@/services/maps/labActivity';
 import {
   subscribeActiveClassIds,
-  subscribeAssignedLabIds,
+  subscribeAssignedClassIds,
   subscribeLabActivity,
   type LabClass,
 } from '@/services/maps/labActivityService';
@@ -114,7 +114,7 @@ export function useMapsActivity(
     let unsubscribe: (() => void) | undefined;
     try {
       const subscribeIds = viewer.isAsprakScope
-        ? subscribeAssignedLabIds
+        ? subscribeAssignedClassIds
         : subscribeActiveClassIds;
       unsubscribe = subscribeIds(viewer.uid, (ids) => {
         if (active) setMembership({ viewer, data: { ids, cached: ids === undefined } });
@@ -168,7 +168,7 @@ export function useMapsActivity(
             publish();
           },
           onError,
-        }, scope.viewer.isAsprakScope ? 'labId' : 'classId', scope.viewer.isAsprakScope ? scope.viewer.uid : undefined);
+        }, 'classId');
       } catch (error) {
         onError(error);
         return () => {};
@@ -205,7 +205,7 @@ export function useMapsActivity(
 
   return {
     activities,
-    labIds: isAsprakScope ? membership?.ids ?? [] : undefined,
+    labIds: undefined,
     classes,
     error: membership?.error ?? entries?.find((entry) => entry.error)?.error,
     cached: membership?.cached || entries?.some((entry) => Object.values(entry.cached).some(Boolean)),

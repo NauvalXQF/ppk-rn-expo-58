@@ -201,10 +201,12 @@ export function calculateDashboardMetrics({
       scheduledSessions.find(matchesLab) || schedules.find(matchesLab);
 
     const labMembers = new Set<string>();
+    const labAspraks = new Set<string>();
     for (const classId of classesByLab.get(lab.id) ?? []) {
       for (const uid of membersByClass.get(classId) ?? []) labMembers.add(uid);
+      for (const uid of classrooms.get(classId)?.asprakUids ?? []) labAspraks.add(uid);
     }
-    const totalAsprak = lab.asprakUids?.length ?? 0;
+    const totalAsprak = labAspraks.size > 0 ? labAspraks.size : (lab.asprakUids?.length ?? 0);
 
     let statusText: LabOperationalStatus['statusText'] = 'Kosong';
     let statusTone: LabOperationalStatus['statusTone'] = 'neutral';

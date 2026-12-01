@@ -6,8 +6,30 @@ import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { registerActivityNotifications } from '../src/activityNotifications.ts';
 import { createApp } from '../src/app.ts';
-import { registerAttendance } from '../src/attendance.ts';
+import { registerAttendance, requireClassStaff } from '../src/attendance.ts';
 import { paymentEventId } from '../src/paymentEvents.ts';
+
+test('requireClassStaff authorizes aslab and active class-assigned asprak only', async () => {
+  const docs = new Map([
+    ['classAssignments/kelas-a_asprak-1', { classId: 'kelas-a', courseId: 'mk-1', uid: 'asprak-1', active: true }],
+    ['classAssignments/kelas-b_asprak-1', { classId: 'kelas-b', courseId: 'mk-1', uid: 'asprak-1', active: false }],
+    ['classAssignments/kelas-c_asprak-1', { classId: 'kelas-c', courseId: 'mk-other', uid: 'asprak-1', active: true }],
+  ]);
+  const db = { doc: (path) => ({ path }) };
+  const tx = { get: async ({ path }) => ({ data: () => docs.get(path) }) };
+  const activeClass = { praktikumId: 'mk-1', aktif: true, archived: false };
+  const asprak = { uid: 'asprak-1', role: 'asprak', managedCourseIds: [], assignedClassIds: [], assignedLabIds: [] };
+  const aslab = { uid: 'aslab-1', role: 'aslab', managedCourseIds: [], assignedClassIds: [], assignedLabIds: [] };
+  const praktikan = { uid: 'mhs-1', role: 'praktikan', managedCourseIds: [], assignedClassIds: [], assignedLabIds: [] };
+
+  await assert.doesNotReject(() => requireClassStaff(tx, db, aslab, 'kelas-b', activeClass));
+  await assert.doesNotReject(() => requireClassStaff(tx, db, asprak, 'kelas-a', activeClass));
+  await assert.rejects(() => requireClassStaff(tx, db, asprak, 'kelas-b', activeClass), { code: 'FORBIDDEN' });
+  await assert.rejects(() => requireClassStaff(tx, db, asprak, 'kelas-c', activeClass), { code: 'FORBIDDEN' });
+  await assert.rejects(() => requireClassStaff(tx, db, asprak, 'kelas-missing', activeClass), { code: 'FORBIDDEN' });
+  await assert.rejects(() => requireClassStaff(tx, db, asprak, 'kelas-a', { ...activeClass, archived: true }), { code: 'FORBIDDEN' });
+  await assert.rejects(() => requireClassStaff(tx, db, praktikan, 'kelas-a', activeClass), { code: 'FORBIDDEN' });
+});
 
 const port = Number(process.env.PPK_RULES_EMULATOR_PORT);
 test('trusted practicum API preserves geofence, payment evidence, ownership and notification scope',
@@ -58,7 +80,7 @@ test('trusted practicum API preserves geofence, payment evidence, ownership and 
       ['classMembers/' + ppkB + '_' + member]: { classId: ppkB, uid: member, active: true },
       ['classMembers/' + ppkB + '_' + other]: { classId: ppkB, uid: other, active: true },
       ['classMembers/' + ppkD + '_' + absent]: { classId: ppkD, uid: absent, active: false },
-      ['labAssignments/' + labB + '_' + staff]: { labId: labB, uid: staff, active: true },
+      ['classAssignments/' + ppkB + '_' + staff]: { classId: ppkB, courseId: course, uid: staff, active: true },
     };
     const seed = db.batch();
     for (const [path, data] of Object.entries(fixtures)) seed.set(db.doc(path), data);
@@ -104,10 +126,10 @@ test('trusted practicum API preserves geofence, payment evidence, ownership and 
       assert.deepEqual(await response.json(), { queued: 2 });
       assert.deepEqual(await (await request('activity-notifications', staff, event)).json(), { queued: 0 });
       const recipientRecords = await db.collection('notifications').where('recipientUid', '==', member).get();
-      assert.equal(recipientRecords.docs.some((record) => record.get('labId') === labB
+      assert.equal(recipientRecords.docs.some((record) => record.get('classId') === ppkB && record.get('labId') === labB
         && record.get('type') === 'session_opened' && record.get('title') !== 'untrusted'), true);
       assert.deepEqual(await (await request('notification-inbox', absent)).json(), []);
-      await db.doc('labAssignments/' + labB + '_' + staff).update({ active: false });
+      await db.doc('classAssignments/' + ppkB + '_' + staff).update({ active: false });
       assert.equal((await request('activity-notifications', staff, event)).status, 403);
       assert.equal((await request('activity-notifications', admin, event)).status, 200);
     });

@@ -78,13 +78,19 @@ function isSamePengguna(a: Pengguna | null, b: Pengguna): boolean {
     return a.nim === b.nim && a.kelasId === b.kelasId && sameKelasIds;
   }
   if (a.peran === 'asprak' && b.peran === 'asprak') {
+    const aClasses = a.assignedClassIds ?? [];
+    const bClasses = b.assignedClassIds ?? [];
+    const sameClasses =
+      (a.assignedClassIds === undefined) === (b.assignedClassIds === undefined) &&
+      aClasses.length === bClasses.length &&
+      aClasses.every((id, idx) => id === bClasses[idx]);
     const aLabs = a.assignedLabIds ?? [];
     const bLabs = b.assignedLabIds ?? [];
     const sameLabs =
       (a.assignedLabIds === undefined) === (b.assignedLabIds === undefined) &&
       aLabs.length === bLabs.length &&
       aLabs.every((id, idx) => id === bLabs[idx]);
-    return a.nip === b.nip && sameLabs;
+    return a.nip === b.nip && sameClasses && sameLabs;
   }
   if (a.peran === 'aslab' && b.peran === 'aslab') {
     const aCourses = a.managedCourseIds ?? [];
@@ -101,10 +107,13 @@ function isSamePengguna(a: Pengguna | null, b: Pengguna): boolean {
   return false;
 }
 
-function canActOnSlotInReducer(user: Pengguna | null, slot: { labId?: string }): boolean {
+function canActOnSlotInReducer(user: Pengguna | null, slot: { kelasId?: string; labId?: string }): boolean {
   if (!isStaffUser(user)) return false;
-  if (user.peran === 'asprak' && Array.isArray(user.assignedLabIds)) {
-    return Boolean(slot.labId && user.assignedLabIds.includes(slot.labId));
+  if (user.peran === 'asprak') {
+    const assigned = user.assignedClassIds ?? user.assignedLabIds;
+    if (Array.isArray(assigned)) {
+      return Boolean(slot.kelasId && assigned.includes(slot.kelasId));
+    }
   }
   return true;
 }
@@ -143,13 +152,16 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       } else if (
         incoming.peran === 'asprak' &&
         state.currentUser?.peran === 'asprak' &&
-        state.currentUser.id === incoming.id &&
-        incoming.assignedLabIds === undefined &&
-        state.currentUser.assignedLabIds !== undefined
+        state.currentUser.id === incoming.id
       ) {
         incoming = {
           ...incoming,
-          assignedLabIds: state.currentUser.assignedLabIds,
+          ...(incoming.assignedClassIds === undefined && state.currentUser.assignedClassIds !== undefined
+            ? { assignedClassIds: state.currentUser.assignedClassIds }
+            : {}),
+          ...(incoming.assignedLabIds === undefined && state.currentUser.assignedLabIds !== undefined
+            ? { assignedLabIds: state.currentUser.assignedLabIds }
+            : {}),
         };
       }
 
@@ -521,6 +533,20 @@ export function AppProvider({ children }: PropsWithChildren) {
       onSessions: (sesi) => {
         rawDispatch({ type: 'SYNC_FIRESTORE', payload: { sesi } });
       },
+      onAssignedClasses: (classIds) => {
+        const cur = currentUserRef.current;
+        if (cur?.peran === 'asprak' && cur.id === currentUserId) {
+          rawDispatch({
+            type: 'SYNC_FIRESTORE',
+            payload: {
+              currentUser: {
+                ...cur,
+                assignedClassIds: classIds,
+              },
+            },
+          });
+        }
+      },
       onLeaveScopes: (scopes) => setHistoricalLeaveScopes({ uid: activeUser.id, scopes }),
       onAssignedLabs: (labIds, schedulingLabIds) => {
         const cur = currentUserRef.current;
@@ -546,15 +572,10 @@ export function AppProvider({ children }: PropsWithChildren) {
   const managedLeaveClassesKey = state.currentUser?.peran === 'aslab'
     ? JSON.stringify(state.kelas.map((kelas) => kelas.id).sort())
     : '[]';
-  const assignedLabs = state.currentUser?.peran === 'asprak' ? state.currentUser.assignedLabIds : undefined;
-  const history = historicalLeaveScopes?.uid === currentUserId ? historicalLeaveScopes?.scopes ?? [] : [];
-  const assignedLeaveSessionsKey = assignedLabs?.length
-    ? JSON.stringify([...new Map([
-      ...history.filter((scope) => assignedLabs.includes(scope.labId)).map(({ id, classId }) => ({ id, classId })),
-      ...state.sesi.filter((sesi) => sesi.labId && assignedLabs.includes(sesi.labId))
-        .map((sesi) => ({ id: sesi.id, classId: sesi.kelasId })),
-    ].map((scope) => [scope.id, scope])).values()].sort((a, b) => a.id.localeCompare(b.id)))
+  const assignedLeaveClassesKey = state.currentUser?.peran === 'asprak'
+    ? JSON.stringify([...(state.currentUser.assignedClassIds ?? [])].sort())
     : '[]';
+  void historicalLeaveScopes;
 
   useEffect(() => {
     const activeUser = currentUserRef.current;
@@ -562,7 +583,11 @@ export function AppProvider({ children }: PropsWithChildren) {
     const actor = mapPenggunaToPermissionActor(activeUser);
     if (!actor) return;
     if (actor.role === 'aslab') actor.classIds = JSON.parse(managedLeaveClassesKey) as string[];
-    if (actor.role === 'asprak') actor.sessionScopes = JSON.parse(assignedLeaveSessionsKey);
+    if (actor.role === 'asprak') {
+      const assignedIds = JSON.parse(assignedLeaveClassesKey) as string[];
+      actor.assignedClassIds = assignedIds;
+      actor.assignedLabIds = assignedIds;
+    }
     rawDispatch({ type: 'SYNC_FIRESTORE', payload: { approvedLeaves: [], leaveRequests: undefined } });
 
     const onData = (requests: LeaveRequest[]) => {
@@ -580,7 +605,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     const repository = getActivePermissionRepository();
     const subscribe = actor.role === 'praktikan' ? subscribePraktikanLeaves : subscribeAsistenLeaves;
     return subscribe(actor, onData, onError, repository);
-  }, [isRemote, currentUserId, currentUserRole, assignedLeaveSessionsKey, managedLeaveClassesKey]);
+  }, [isRemote, currentUserId, currentUserRole, assignedLeaveClassesKey, managedLeaveClassesKey]);
 
   // Real-time listener Firestore untuk subcollection presensi per sesi
   const sessionIdsKey = useMemo(

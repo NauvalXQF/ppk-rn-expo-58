@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Router } from 'express';
 import { FieldValue, Timestamp, type Firestore } from 'firebase-admin/firestore';
-import { isDocumentId, requireLabStaff, resolveSessionReferences } from './attendance.ts';
+import { isDocumentId, requireClassStaff, resolveSessionReferences } from './attendance.ts';
 import type { FirebaseIdentityAdapter } from './config/firebaseAdmin.ts';
 import { HttpError } from './middleware/errorHandler.ts';
 import { verifyFirebaseToken, type AuthenticatedUser } from './middleware/verifyFirebaseToken.ts';
@@ -29,7 +29,7 @@ export function registerActivityNotifications(api: Router, identity: FirebaseIde
       const subject = leave ? (await tx.get(db.doc(`sessions/${leave.sessionId}`))).data() : record;
       if (!subject) throw new HttpError('NOT_FOUND');
       const { classId, classroom, labId, lab } = await resolveSessionReferences(tx, db, subject);
-      await requireLabStaff(tx, db, actor, labId, lab);
+      await requireClassStaff(tx, db, actor, classId, classroom);
       if (leave && leave.classId !== classId) throw new HttpError('FORBIDDEN');
       if (!leave && (classroom.archived === true || classroom.aktif === false || lab.aktif !== true
         || subject.archived === true || (type === 'session_opened' && subject.status !== 'open')
@@ -59,7 +59,7 @@ export function registerActivityNotifications(api: Router, identity: FirebaseIde
             : eventRef.parent.id === 'schedules' ? { screen: 'jadwal', scheduleId: eventRef.id }
               : { screen: type === 'session_opened' ? 'presensi' : 'sesi', sessionId: eventRef.id }),
         };
-        const payload = { recipientUid, type, title, body, data, labId };
+        const payload = { recipientUid, type, title, body, data, classId, labId };
         tx.create(ref, { ...payload, status: 'sent', createdAt: FieldValue.serverTimestamp() });
         tx.create(db.doc(`notificationOutbox/${ref.id}`), { ...payload, state: 'queued', nextAt: Timestamp.now() });
         queued++;

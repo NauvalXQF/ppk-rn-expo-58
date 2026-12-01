@@ -11,58 +11,95 @@ import {
 } from 'react-native';
 import { AppButton } from '@/components/ui/AppButton';
 import { AppIcon } from '@/components/ui/AppIcon';
+import { FilterChip } from '@/components/ui/FilterChip';
 import { FormField } from '@/components/ui/FormField';
 import { InfoBanner } from '@/components/ui/InfoBanner';
 import { Colors, FontFamily, FontSize, Radius, Spacing } from '@/constants/theme';
 import {
-  assignSingleAsprakToLab,
+  assignSingleAsprakToClass,
+  fetchActiveClasses,
   fetchAvailableAspraks,
-  fetchLabAspraks,
-  unassignAsprakFromLab,
+  fetchClassAspraks,
+  unassignAsprakFromClass,
   type AvailableAsprak,
-  type LabAssignment,
+  type ClassAssignment,
 } from '@/services/aslab/labAssignmentService';
 import type { ProfilPengguna } from '@/services/authService';
 
 interface ManageAsprakModalProps {
   visible: boolean;
   actor: ProfilPengguna;
-  labId: string;
-  labNama: string;
   courseId: string;
+  courseNama?: string;
+  initialClassId?: string;
   onClose: () => void;
   onSuccess: (message: string) => void;
 }
 
 export function ManageAsprakModal(props: ManageAsprakModalProps) {
-  return props.visible && props.labId
-    ? <ManageAsprakLab key={props.labId} {...props} />
+  return props.visible && props.courseId
+    ? <ManageAsprakClass key={`${props.courseId}:${props.initialClassId ?? ''}`} {...props} />
     : null;
 }
 
-function ManageAsprakLab({
+function ManageAsprakClass({
   visible,
   actor,
-  labId,
-  labNama,
   courseId,
+  courseNama,
+  initialClassId,
   onClose,
   onSuccess,
 }: ManageAsprakModalProps) {
-  const [assigned, setAssigned] = useState<LabAssignment[]>([]);
+  const [classes, setClasses] = useState<Awaited<ReturnType<typeof fetchActiveClasses>>>([]);
+  const [selectedClassId, setSelectedClassId] = useState(initialClassId ?? '');
+  const [loadingClasses, setLoadingClasses] = useState(true);
+  const [assigned, setAssigned] = useState<ClassAssignment[]>([]);
   const [available, setAvailable] = useState<AvailableAsprak[]>([]);
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const activeClass =
+    classes.find((item) => item.id === selectedClassId) ?? classes[0];
+  const activeClassId = activeClass?.id ?? '';
+
+  useEffect(() => {
+    if (!visible || !courseId) return;
+    let active = true;
+    Promise.resolve()
+      .then(() => {
+        if (!active) return;
+        setLoadingClasses(true);
+        setError(null);
+        return fetchActiveClasses(courseId);
+      })
+      .then((list) => {
+        if (!active || !list) return;
+        setClasses(list);
+        setSelectedClassId((prev) =>
+          list.some((item) => item.id === prev) ? prev : (list[0]?.id ?? ''),
+        );
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : 'Gagal memuat daftar kelas.');
+      })
+      .finally(() => {
+        if (active) setLoadingClasses(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [visible, courseId]);
+
   const loadData = useCallback(async () => {
-    if (!labId) return;
+    if (!activeClassId) return;
     setLoading(true);
     setError(null);
     try {
       const [assignedList, availableList] = await Promise.all([
-        fetchLabAspraks(labId),
+        fetchClassAspraks(activeClassId),
         fetchAvailableAspraks(),
       ]);
       setAssigned(assignedList);
@@ -72,17 +109,17 @@ function ManageAsprakLab({
     } finally {
       setLoading(false);
     }
-  }, [labId]);
+  }, [activeClassId]);
 
   useEffect(() => {
-    if (!visible || !labId) return;
+    if (!visible || !activeClassId) return;
     let active = true;
     Promise.resolve()
       .then(() => {
         if (!active) return;
         setLoading(true);
         setError(null);
-        return Promise.all([fetchLabAspraks(labId), fetchAvailableAspraks()]);
+        return Promise.all([fetchClassAspraks(activeClassId), fetchAvailableAspraks()]);
       })
       .then((res) => {
         if (!active || !res) return;
@@ -100,7 +137,7 @@ function ManageAsprakLab({
     return () => {
       active = false;
     };
-  }, [visible, labId]);
+  }, [visible, activeClassId]);
 
   const assignedUids = useMemo(() => new Set(assigned.map((a) => a.uid)), [assigned]);
 
@@ -119,12 +156,13 @@ function ManageAsprakLab({
   }, [available, assignedUids, search]);
 
   async function handleAssign(item: AvailableAsprak) {
+    if (!activeClass) return;
     setBusyUid(item.uid);
     setError(null);
     try {
-      await assignSingleAsprakToLab(actor, labId, courseId, item);
+      await assignSingleAsprakToClass(actor, activeClass.id, activeClass.courseId, item);
       await loadData();
-      onSuccess(`${item.nama} berhasil ditugaskan ke ${labNama}.`);
+      onSuccess(`${item.nama} berhasil ditugaskan ke kelas ${activeClass.nama}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal menugaskan Asprak.');
     } finally {
@@ -132,13 +170,14 @@ function ManageAsprakLab({
     }
   }
 
-  async function handleUnassign(item: LabAssignment) {
+  async function handleUnassign(item: ClassAssignment) {
+    if (!activeClass) return;
     setBusyUid(item.uid);
     setError(null);
     try {
-      await unassignAsprakFromLab(actor, labId, item.uid);
+      await unassignAsprakFromClass(actor, activeClass.id, item.uid);
       await loadData();
-      onSuccess(`${item.nama} dicopot dari ${labNama}.`);
+      onSuccess(`${item.nama} dicopot dari kelas ${activeClass.nama}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal mencopot Asprak.');
     } finally {
@@ -153,8 +192,10 @@ function ManageAsprakLab({
         <View style={styles.sheet}>
           <View style={styles.header}>
             <View style={styles.headerText}>
-              <Text style={styles.title}>Kelola Asprak Lab</Text>
-              <Text style={styles.subtitle}>Target: {labNama}</Text>
+              <Text style={styles.title}>Kelola Asprak Kelas</Text>
+              <Text style={styles.subtitle}>
+                Target: {activeClass ? activeClass.nama : (courseNama ?? courseId)}
+              </Text>
             </View>
             <TouchableOpacity onPress={onClose} hitSlop={10}>
               <AppIcon name="x" size={20} color={Colors.text} />
@@ -165,80 +206,110 @@ function ManageAsprakLab({
 
           <ScrollView style={styles.scrollBody} contentContainerStyle={styles.scrollContent}>
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Asprak Bertugas ({assigned.length})</Text>
-              {loading && assigned.length === 0 ? (
+              <Text style={styles.sectionTitle}>Pilih Kelas</Text>
+              {loadingClasses ? (
                 <ActivityIndicator color={Colors.primary} />
-              ) : assigned.length === 0 ? (
+              ) : classes.length === 0 ? (
                 <InfoBanner
-                  tone="neutral"
-                  message="Belum ada Asprak yang ditugaskan ke laboratorium ini."
+                  tone="warning"
+                  message="Belum ada kelas aktif pada mata kuliah ini. Buat kelas terlebih dahulu."
                 />
               ) : (
-                <View style={styles.list}>
-                  {assigned.map((item) => (
-                    <View key={item.id || item.uid} style={styles.rowCard}>
-                      <View style={styles.rowInfo}>
-                        <Text style={styles.rowName}>{item.nama}</Text>
-                        <Text style={styles.rowMeta}>
-                          {item.nip ? `${item.nip} · ` : ''}
-                          {item.email}
-                        </Text>
-                      </View>
-                      <AppButton
-                        label={busyUid === item.uid ? 'Memproses...' : 'Copot'}
-                        variant="danger"
-                        size="sm"
-                        disabled={busyUid !== null}
-                        onPress={() => handleUnassign(item)}
-                      />
-                    </View>
+                <View style={styles.classChipRow}>
+                  {classes.map((kelas) => (
+                    <FilterChip
+                      key={kelas.id}
+                      label={kelas.nama}
+                      active={kelas.id === activeClassId}
+                      onPress={() => {
+                        setAssigned([]);
+                        setSelectedClassId(kelas.id);
+                      }}
+                    />
                   ))}
                 </View>
               )}
             </View>
 
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Tambahkan Akun Asprak</Text>
-              <FormField
-                label="Cari Asprak"
-                placeholder="Ketik nama, email, atau NIP"
-                value={search}
-                onChangeText={setSearch}
-              />
-              {loading && available.length === 0 ? (
-                <ActivityIndicator color={Colors.primary} />
-              ) : filteredCandidates.length === 0 ? (
-                <InfoBanner
-                  tone="neutral"
-                  message={
-                    search.trim()
-                      ? 'Tidak ada akun Asprak yang cocok dengan pencarian.'
-                      : 'Semua akun Asprak terdaftar sudah ditugaskan ke lab ini.'
-                  }
-                />
-              ) : (
-                <View style={styles.list}>
-                  {filteredCandidates.map((item) => (
-                    <View key={item.uid} style={styles.rowCard}>
-                      <View style={styles.rowInfo}>
-                        <Text style={styles.rowName}>{item.nama}</Text>
-                        <Text style={styles.rowMeta}>
-                          {item.nip ? `${item.nip} · ` : ''}
-                          {item.email || item.uid}
-                        </Text>
-                      </View>
-                      <AppButton
-                        label={busyUid === item.uid ? 'Memproses...' : 'Tugaskan'}
-                        variant="primary"
-                        size="sm"
-                        disabled={busyUid !== null}
-                        onPress={() => handleAssign(item)}
-                      />
+            {activeClass ? (
+              <>
+                <View style={styles.section}>
+                  <Text style={styles.sectionTitle}>Asprak Bertugas ({assigned.length})</Text>
+                  {loading && assigned.length === 0 ? (
+                    <ActivityIndicator color={Colors.primary} />
+                  ) : assigned.length === 0 ? (
+                    <InfoBanner
+                      tone="neutral"
+                      message="Belum ada Asprak yang ditugaskan ke kelas ini."
+                    />
+                  ) : (
+                    <View style={styles.list}>
+                      {assigned.map((item) => (
+                        <View key={item.id || item.uid} style={styles.rowCard}>
+                          <View style={styles.rowInfo}>
+                            <Text style={styles.rowName}>{item.nama}</Text>
+                            <Text style={styles.rowMeta}>
+                              {item.nip ? `${item.nip} · ` : ''}
+                              {item.email}
+                            </Text>
+                          </View>
+                          <AppButton
+                            label={busyUid === item.uid ? 'Memproses...' : 'Copot'}
+                            variant="danger"
+                            size="sm"
+                            disabled={busyUid !== null}
+                            onPress={() => handleUnassign(item)}
+                          />
+                        </View>
+                      ))}
                     </View>
-                  ))}
+                  )}
                 </View>
-              )}
-            </View>
+
+                <View style={styles.section}>
+                  <Text style={styles.sectionTitle}>Tambahkan Akun Asprak</Text>
+                  <FormField
+                    label="Cari Asprak"
+                    placeholder="Ketik nama, email, atau NIP"
+                    value={search}
+                    onChangeText={setSearch}
+                  />
+                  {loading && available.length === 0 ? (
+                    <ActivityIndicator color={Colors.primary} />
+                  ) : filteredCandidates.length === 0 ? (
+                    <InfoBanner
+                      tone="neutral"
+                      message={
+                        search.trim()
+                          ? 'Tidak ada akun Asprak yang cocok dengan pencarian.'
+                          : 'Semua akun Asprak terdaftar sudah ditugaskan ke kelas ini.'
+                      }
+                    />
+                  ) : (
+                    <View style={styles.list}>
+                      {filteredCandidates.map((item) => (
+                        <View key={item.uid} style={styles.rowCard}>
+                          <View style={styles.rowInfo}>
+                            <Text style={styles.rowName}>{item.nama}</Text>
+                            <Text style={styles.rowMeta}>
+                              {item.nip ? `${item.nip} · ` : ''}
+                              {item.email || item.uid}
+                            </Text>
+                          </View>
+                          <AppButton
+                            label={busyUid === item.uid ? 'Memproses...' : 'Tugaskan'}
+                            variant="primary"
+                            size="sm"
+                            disabled={busyUid !== null}
+                            onPress={() => handleAssign(item)}
+                          />
+                        </View>
+                      ))}
+                    </View>
+                  )}
+                </View>
+              </>
+            ) : null}
           </ScrollView>
 
           <AppButton label="Tutup" variant="secondary" onPress={onClose} />
@@ -291,6 +362,11 @@ const styles = StyleSheet.create({
   },
   section: {
     gap: Spacing.sm,
+  },
+  classChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.xs,
   },
   sectionTitle: {
     fontSize: FontSize.sm,

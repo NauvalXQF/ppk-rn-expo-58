@@ -83,16 +83,18 @@ export function SessionDetailScreen({ sesiId }: SessionDetailScreenProps) {
 
   const { sesi, kelas, praktikum, asisten, presensiSaya } = detail;
 
+  const asprakAssignedIds =
+    user?.peran === 'asprak' ? (user.assignedClassIds ?? user.assignedLabIds) : undefined;
   if (
     user?.peran === 'asprak' &&
-    Array.isArray(user.assignedLabIds) &&
-    !user.assignedLabIds.includes(sesi.labId ?? sesi.kelasId)
+    Array.isArray(asprakAssignedIds) &&
+    !asprakAssignedIds.includes(sesi.kelasId)
   ) {
     return (
       <ScreenContainer hasTabBar={false}>
         <EmptyState
           title="Akses Terbatas"
-          description="Sesi praktikum ini bukan bagian dari kelas/laboratorium tanggung jawab Anda."
+          description="Sesi praktikum ini bukan bagian dari kelas tanggung jawab Anda."
           actionLabel="Kembali ke Jadwal"
           onAction={() => router.replace('/jadwal')}
         />

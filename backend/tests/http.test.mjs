@@ -7,7 +7,7 @@ import { verifyFirebaseToken } from '../src/middleware/verifyFirebaseToken.ts';
 const fixtureInternalError = 'SYNTHETIC_PRIVATE_ERROR';
 const profiles = {
   student: { uid: 'student', role: 'praktikan', managedCourseIds: ['ignored-course'] },
-  legacy: { uid: 'legacy', role: 'asisten', assignedLabIds: ['lab-a', 1, ''] },
+  legacy: { uid: 'legacy', role: 'asisten', assignedClassIds: ['class-a', 1, ''], assignedLabIds: ['lab-a', 1, ''] },
   admin: { uid: 'admin', role: 'aslab', managedCourseIds: ['course-a'], assignedLabIds: ['ignored-lab'] },
   unexpected: { uid: 'unexpected', role: 'owner' },
   mismatched: { uid: 'different-user', role: 'aslab' },
@@ -69,7 +69,17 @@ test('CORS allows an exact Expo Web origin, safe preflight and originless reques
   const allowed = await fetch(url, { method: 'OPTIONS', headers: preflight });
   assert.equal(allowed.status, 204);
   assert.equal(allowed.headers.get('access-control-allow-origin'), origin);
-  assert.match(allowed.headers.get('access-control-allow-headers'), /Authorization, Content-Type/i);
+  assert.match(allowed.headers.get('access-control-allow-headers'), /Authorization, Content-Type, ngrok-skip-browser-warning/i);
+  const ngrokPreflight = await fetch(url, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: origin,
+      'Access-Control-Request-Method': 'GET',
+      'Access-Control-Request-Headers': 'Authorization, ngrok-skip-browser-warning',
+    },
+  });
+  assert.equal(ngrokPreflight.status, 204);
+  assert.equal(ngrokPreflight.headers.get('access-control-allow-origin'), origin);
   const denied = await fetch(url, { method: 'OPTIONS', headers: { ...preflight, Origin: 'https://other.example.test' } });
   assert.equal(denied.status, 403);
   assert.equal(denied.headers.get('access-control-allow-origin'), null);
@@ -126,9 +136,9 @@ test('rejects missing or malformed Bearer headers and unverified tokens', async 
 
 test('uses the verified UID and trusted profile to supply role and scope', async () => {
   for (const profile of [
-    { uid: 'student', role: 'praktikan', managedCourseIds: [], assignedLabIds: [] },
-    { uid: 'legacy', role: 'asprak', managedCourseIds: [], assignedLabIds: ['lab-a'] },
-    { uid: 'admin', role: 'aslab', managedCourseIds: ['course-a'], assignedLabIds: [] },
+    { uid: 'student', role: 'praktikan', managedCourseIds: [], assignedClassIds: [], assignedLabIds: [] },
+    { uid: 'legacy', role: 'asprak', managedCourseIds: [], assignedClassIds: ['class-a'], assignedLabIds: ['lab-a'] },
+    { uid: 'admin', role: 'aslab', managedCourseIds: ['course-a'], assignedClassIds: [], assignedLabIds: [] },
   ]) {
     const response = await identityRequest('bearer header.' + profile.uid + '.valid');
     assert.equal(response.status, 200);
