@@ -1,17 +1,14 @@
 import {
-  collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
   serverTimestamp,
   setDoc,
+  updateDoc,
   type Firestore,
 } from 'firebase/firestore';
 
 import { getDb } from '@/services/practicumService';
 import type {
-  DevicePlatform,
   DeviceTokenRecord,
   RegisterDeviceTokenInput,
 } from '@/types/notification';
@@ -47,58 +44,6 @@ export function encodeDeviceTokenDocId(token: string): string {
     return `token_${encodeURIComponent(trimmed)}`;
   }
   return safe;
-}
-
-function normalizeTimestamp(raw: unknown, fallbackIso: string): string {
-  if (typeof raw === 'string' && raw.length > 0) {
-    return raw;
-  }
-  if (
-    raw &&
-    typeof raw === 'object' &&
-    'toDate' in raw &&
-    typeof (raw as { toDate: unknown }).toDate === 'function'
-  ) {
-    try {
-      const date = (raw as { toDate: () => Date }).toDate();
-      if (date instanceof Date && !Number.isNaN(date.getTime())) {
-        return date.toISOString();
-      }
-    } catch {
-      return fallbackIso;
-    }
-  }
-  return fallbackIso;
-}
-
-function normalizePlatform(raw: unknown): DevicePlatform {
-  if (raw === 'android' || raw === 'ios' || raw === 'web') {
-    return raw;
-  }
-  return 'android';
-}
-
-function mapDeviceTokenDoc(
-  docId: string,
-  data: Record<string, unknown>,
-  nowIso: string,
-): DeviceTokenRecord | null {
-  const token =
-    typeof data.token === 'string' && data.token.trim()
-      ? data.token.trim()
-      : docId.replace(/__slash__/g, '/');
-  if (!isValidPushToken(token)) return null;
-
-  return {
-    token,
-    platform: normalizePlatform(data.platform),
-    deviceName:
-      typeof data.deviceName === 'string' && data.deviceName.trim()
-        ? data.deviceName.trim()
-        : null,
-    createdAt: normalizeTimestamp(data.createdAt, nowIso),
-    lastActiveAt: normalizeTimestamp(data.lastActiveAt, nowIso),
-  };
 }
 
 export function createInMemoryTokenRegistry(): TokenRegistryRepository {
@@ -168,33 +113,26 @@ export function createFirestoreTokenRegistry(db: Firestore): TokenRegistryReposi
       const nowIso = new Date().toISOString();
       const cleanDeviceName = input.deviceName?.trim() || null;
 
-      // Pertahankan `createdAt` asli saat perangkat mendaftar ulang agar sesuai data-model.md §2D.
-      const existingSnap = await getDoc(ref).catch(() => null);
-      const alreadyExists = Boolean(existingSnap?.exists());
-
-      await setDoc(
-        ref,
-        {
-          token,
-          platform: input.platform,
-          deviceName: cleanDeviceName,
-          lastActiveAt: serverTimestamp(),
-          ...(alreadyExists ? {} : { createdAt: serverTimestamp() }),
-        },
-        { merge: true },
-      );
+      const fields = { token, platform: input.platform, deviceName: cleanDeviceName, lastActiveAt: serverTimestamp() };
+      try {
+        await updateDoc(ref, fields);
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (code !== 'not-found' && code !== 'permission-denied') throw error;
+        try {
+          await setDoc(ref, { ...fields, createdAt: serverTimestamp() });
+        } catch (createError) {
+          if ((createError as { code?: string }).code !== 'permission-denied') throw createError;
+          // Another registration may have created this device between the two writes.
+          await updateDoc(ref, fields);
+        }
+      }
 
       return {
         token,
         platform: input.platform,
         deviceName: cleanDeviceName,
-        createdAt: alreadyExists
-          ? normalizeTimestamp(
-              (existingSnap?.data() as Record<string, unknown> | undefined)
-                ?.createdAt,
-              nowIso,
-            )
-          : nowIso,
+        createdAt: nowIso,
         lastActiveAt: nowIso,
       };
     },
@@ -208,22 +146,8 @@ export function createFirestoreTokenRegistry(db: Firestore): TokenRegistryReposi
       await deleteDoc(ref);
     },
 
-    async listTokens(uid) {
-      const cleanUid = uid.trim();
-      if (!cleanUid) return [];
-      const colRef = collection(db, 'users', cleanUid, 'devices');
-      const snap = await getDocs(colRef);
-      const nowIso = new Date().toISOString();
-      const results: DeviceTokenRecord[] = [];
-      for (const item of snap.docs) {
-        const mapped = mapDeviceTokenDoc(
-          item.id,
-          item.data() as Record<string, unknown>,
-          nowIso,
-        );
-        if (mapped) results.push(mapped);
-      }
-      return results;
+    async listTokens() {
+      throw new Error('Token perangkat hanya tersedia untuk backend.');
     },
   };
 }

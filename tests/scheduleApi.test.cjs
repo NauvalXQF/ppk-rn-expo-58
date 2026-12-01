@@ -57,3 +57,25 @@ test('schedule client preserves conflict and disabled feedback and checks result
   await assert.rejects(client(200, { id: 'wrong' })('staff', archive), /tidak dapat diverifikasi/);
   assert.equal((await client(200, { id: 'saved' })('staff', archive)).id, 'saved');
 });
+
+test('A-04 distinguishes catalogue connectivity, authorization and upstream response errors', async () => {
+  const action = { action: 'classes' };
+  const response = (status) => setup(async () => ({
+    ok: status === 200, status, json: async () => { throw new SyntaxError('HTML upstream response'); },
+  }));
+  await assert.rejects(response(404)('staff', action), /Endpoint katalog kelas tidak ditemukan/);
+  await assert.rejects(response(403)('staff', action), /Akses katalog kelas ditolak/);
+  await assert.rejects(response(200)('staff', action), /Respons katalog kelas tidak valid/);
+  await assert.rejects(setup(async () => { throw new TypeError('fetch failed'); })('staff', action), /katalog kelas tidak dapat dihubungi/);
+  const payload = {
+    classes: [], members: [], legacySchedules: [], legacySessions: [], legacyScheduleLabs: {},
+    legacySessionLabs: {}, labIds: [], schedulingLabIds: [], sessionScopes: [],
+  };
+  const allowed = setup(async (url, { headers }) => {
+    assert.match(url, /\/api\/practicum\/schedules$/);
+    assert.equal(headers.Authorization, 'Bearer mock-token');
+    assert.equal(headers['Content-Type'], 'application/json');
+    return { ok: true, status: 200, json: async () => payload };
+  });
+  assert.deepEqual((await allowed('staff', action)).members, []);
+});

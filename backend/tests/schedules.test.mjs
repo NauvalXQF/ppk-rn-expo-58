@@ -152,6 +152,18 @@ test('authenticated schedule API serializes writes and checks the entire calenda
     assert.deepEqual(catalog.body.legacySchedules, []);
     assert.deepEqual(catalog.body.legacySessions, []);
     assert.deepEqual(catalog.body.members.map(({ id }) => id), ['roster-student']);
+    const secondAssignment = db.doc('labAssignments/lab-c_asprak');
+    try {
+      await secondAssignment.set({ uid: 'asprak', labId: 'lab-c', courseId: 'course-a', active: true });
+      const multiLab = await request({ action: 'classes' }, 'asprak', {});
+      assert.deepEqual(multiLab.body.schedulingLabIds, ['class-a', 'lab-c']);
+      assert.deepEqual(multiLab.body.members.map(({ id }) => id).sort(), ['hidden-student', 'roster-student']);
+      const saved = await save({ classId: 'class-c', labId: 'lab-c', hari: 'Senin' }, 'asprak');
+      assert.equal(saved.labId, 'lab-c');
+      assert.equal((await request({ action: 'archive', id: saved.id }, 'asprak', {})).status, 200);
+    } finally {
+      await secondAssignment.delete();
+    }
     await expectError({ action: 'classes' }, 403, 'FORBIDDEN', 'asprak');
     const independent = await save({ classId: 'class-other', hari: 'Jumat' }, 'asprak');
     assert.equal(independent.labId, 'class-a');

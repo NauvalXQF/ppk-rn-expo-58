@@ -96,6 +96,9 @@ export interface Kelas {
   nama: string;
   praktikumId: string;
   asistenId?: string;
+  labId?: string;
+  aktif?: boolean;
+  archived?: boolean;
 }
 
 export interface AnggotaKelas {
@@ -118,6 +121,9 @@ export interface Jadwal {
   labId?: string;
   topik: string;
   courseId?: string;
+  aktif?: boolean;
+  archived?: boolean;
+  status?: string;
 }
 
 export interface Sesi {
@@ -154,7 +160,7 @@ export interface Presensi {
   id: string;
   sesiId: string;
   praktikanId: string;
-  /** ISO 8601, waktu lokal perangkat saat presensi dicatat. */
+  /** Waktu pencatatan dalam ISO 8601. */
   waktuPresensi: string;
   catatan?: string;
   latitude?: number;
@@ -288,6 +294,8 @@ export interface RiwayatItem {
   presensi: Presensi | null;
   status: StatusKehadiran;
   approvedLeave?: ApprovedLeaveRef | null;
+  archived?: boolean;
+  className?: string;
 }
 
 export interface DetailSesi {

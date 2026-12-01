@@ -2,6 +2,10 @@ import type { ErrorRequestHandler } from 'express';
 
 const errors = {
   INVALID_INPUT: { status: 400, message: 'Invalid request.' },
+  ATTENDANCE_OUTSIDE_LAB: { status: 403, message: 'Presensi ditolak: lokasi berada di luar radius laboratorium.' },
+  ATTENDANCE_NOT_OPEN: { status: 409, message: 'Presensi ditolak: sesi tidak dibuka atau berada di luar jadwal.' },
+  ATTENDANCE_DUPLICATE: { status: 409, message: 'Anda sudah tercatat hadir pada sesi ini.' },
+  LEAVE_ALREADY_DECIDED: { status: 409, message: 'Pengajuan telah diputuskan sebelumnya.' },
   SCHEDULE_CONFLICT: { status: 409, message: 'Jadwal bentrok. Laboratorium sudah digunakan pada sebagian atau seluruh slot tersebut.' },
   SCHEDULE_CLASS_CONFLICT: { status: 409, message: 'Jadwal bentrok. Kelas sudah memiliki jadwal pada sebagian atau seluruh slot tersebut.' },
   SCHEDULE_LAB_FORBIDDEN: { status: 403, message: 'Laboratorium tidak termasuk penugasan Asprak yang terverifikasi.' },

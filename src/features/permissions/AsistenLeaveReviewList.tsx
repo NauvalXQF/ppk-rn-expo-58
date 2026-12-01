@@ -118,7 +118,7 @@ export function AsistenLeaveReviewList({
           sessionId: decided.sessionId,
           sessionTopic: decided.sessionTopic,
           decisionNote: decided.decisionNote,
-        }).catch(() => {});
+        }, { actorUid: actor.uid }).catch(() => {});
       }
     } catch (error) {
       setActionError(

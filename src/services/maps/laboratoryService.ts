@@ -25,9 +25,29 @@ export interface LaboratorySnapshot {
 export function subscribeLaboratories(
   onChange: (data: LaboratorySnapshot) => void,
   onError: (error: Error) => void,
+  labIds?: readonly string[],
 ) {
+  const db = getFirebaseDb();
+  if (labIds) {
+    const snapshots = new Map<string, LaboratorySnapshot>();
+    if (!labIds.length) onChange({ laboratories: [], documentCount: 0, fromCache: false });
+    const stops = labIds.map((id) => onSnapshot(doc(db, 'laboratories', id), { includeMetadataChanges: true }, (snapshot) => {
+      if (snapshot.metadata.hasPendingWrites || snapshot.metadata.fromCache) return;
+      const data = snapshot.data();
+      const lab = data && readLaboratory(id, data);
+      snapshots.set(id, { laboratories: lab ? [lab] : [], documentCount: snapshot.exists() ? 1 : 0, fromCache: false });
+      if (snapshots.size === labIds.length) {
+        const accepted = [...snapshots.values()];
+        onChange({
+          laboratories: accepted.flatMap((item) => item.laboratories).sort((a, b) => a.nama.localeCompare(b.nama, 'id')),
+          documentCount: accepted.reduce((sum, item) => sum + item.documentCount, 0), fromCache: false,
+        });
+      }
+    }, onError));
+    return () => stops.forEach((stop) => stop());
+  }
   return onSnapshot(
-    collection(getFirebaseDb(), 'laboratories'),
+    collection(db, 'laboratories'),
     { includeMetadataChanges: true },
     (snapshot) => {
       // Keep markers and selection on the last accepted values until Firestore settles the write.

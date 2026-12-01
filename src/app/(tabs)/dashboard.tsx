@@ -7,12 +7,12 @@ import { useLaboratoryData } from '@/features/maps/useMapsData';
 import {
   calculateDashboardMetrics,
   subscribeDashboardFines,
+  subscribeDashboardMembers,
   type FineRecord,
   type PeriodFilter,
 } from '@/services/aslab/dashboardService';
 import { useApp } from '@/store/app-context';
 import type { Laboratory } from '@/types/laboratory';
-import type { Praktikan } from '@/types/models';
 import { Redirect } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -25,12 +25,23 @@ export default function AslabDashboardScreen() {
 
   const [period, setPeriod] = useState<PeriodFilter>('hari');
   const [fines, setFines] = useState<FineRecord[]>([]);
+  const [members, setMembers] = useState<{ uid: string; classId: string; active: true }[]>([]);
+  const [memberError, setMemberError] = useState(false);
 
   const isAslab = pengguna?.role === 'aslab';
 
   useEffect(() => {
     if (!isAslab) return;
-    return subscribeDashboardFines(setFines, () => setFines([]));
+    const stopFines = subscribeDashboardFines(setFines, () => setFines([]));
+    const stopMembers = subscribeDashboardMembers((items) => {
+      setMembers(items);
+      setMemberError(false);
+    }, () => setMemberError(true));
+    return () => {
+      stopFines();
+      stopMembers();
+      setMembers([]);
+    };
   }, [isAslab]);
 
   if (!pengguna) return null;
@@ -38,25 +49,12 @@ export default function AslabDashboardScreen() {
     return <Redirect href="/jadwal" />;
   }
 
-  const labIdByClassId = new Map(
-    state.kelas.map((k) => [k.id, (k as { labId?: string }).labId ?? k.id]),
-  );
-
-  const classMembers = (state.pengguna ?? [])
-    .filter((u): u is Praktikan => u.peran === 'praktikan')
-    .flatMap((p) => {
-      const ids = p.kelasIds && p.kelasIds.length > 0 ? p.kelasIds : [p.kelasId];
-      return ids.map((classId) => ({
-        classId: labIdByClassId.get(classId) ?? classId,
-        active: true,
-      }));
-    });
-
   const metrics = calculateDashboardMetrics({
     laboratories,
     sessions: state.sesi ?? [],
     schedules: state.jadwal ?? [],
-    classMembers,
+    classes: state.kelas,
+    classMembers: members,
     fines,
     filter: period,
   });
@@ -82,6 +80,7 @@ export default function AslabDashboardScreen() {
           metrics={metrics}
           period={period}
           onChangePeriod={setPeriod}
+          memberError={memberError}
         />
       )}
     </ScreenContainer>

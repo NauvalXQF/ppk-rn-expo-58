@@ -9,7 +9,6 @@ import type {
   SubmitLeaveResult,
 } from '@/features/permissions/types';
 import { classifyLeaveReason, type AiServiceConfig } from '@/services/aiService';
-import { waiveUnpaidFineInFirestore } from '@/services/fines/fineCalculationService';
 
 /** Batas maksimal panjang alasan izin sesuai `firestore.rules` (1..1000 karakter). */
 export const MAX_LEAVE_REASON_LENGTH = 1000;
@@ -620,9 +619,8 @@ export async function decideLeaveRequest(
     updatedAt: timestamp,
   });
 
-  if (decided.status === 'approved') {
-    const waiveFn = options.onApproveWaiveFine ?? waiveUnpaidFineInFirestore;
-    await waiveFn(decided.sessionId, decided.uid).catch(() => false);
+  if (decided.status === 'approved' && options.onApproveWaiveFine) {
+    await options.onApproveWaiveFine(decided.sessionId, decided.uid);
   }
 
   return decided;

@@ -131,9 +131,9 @@ function assertCanManageSessions(
   }
 }
 
-function assertAsprakLabScopeMemory(actor: Pengguna, kelasId: string) {
+function assertAsprakLabScopeMemory(actor: Pengguna, labId?: string) {
   if (actor.peran !== 'asprak') return;
-  if (Array.isArray(actor.assignedLabIds) && !actor.assignedLabIds.includes(kelasId)) {
+  if (Array.isArray(actor.assignedLabIds) && (!labId || !actor.assignedLabIds.includes(labId))) {
     throw new Error(
       'Akses ditolak: Anda hanya dapat mengelola sesi pada laboratorium/kelas tanggung jawab Anda.',
     );
@@ -147,7 +147,6 @@ function assertSessionLabAssignment(
   if (actor.peran !== 'asprak') return;
   if (!assignment || assignment.active !== true || assignment.labId !== labId
     || (assignment.uid !== undefined && assignment.uid !== actor.id)
-    || (assignment.classId !== undefined && assignment.classId !== labId)
     || (assignment.courseId !== undefined && assignment.courseId !== courseId)
     || typeof courseId !== 'string' || lab?.courseId !== courseId || lab.aktif !== true) {
     throw new Error('Akses ditolak: laboratorium di luar penugasan yang terverifikasi.');
@@ -443,7 +442,7 @@ export async function saveScheduleToFirestore(
       classId: kelasId, hari, jamMulai, jamSelesai, labId, topik,
     });
   }
-  assertAsprakLabScopeMemory(actor, labId ?? kelasId);
+  assertAsprakLabScopeMemory(actor, labId);
 
   const id = input.id?.trim() || `jadwal-${Date.now().toString(36)}`;
   const praktikumId = input.praktikumId?.trim() || 'praktikum-ppk';
@@ -583,7 +582,7 @@ export async function saveSessionToFirestore(
   if (!existingId || (!db && (!localPrevious || slotChanged(localPrevious)))) validateSessionStart(tanggal, jamMulai);
 
   if (!db) {
-    assertAsprakLabScopeMemory(actor, labMeta.labId ?? kelasId);
+    assertAsprakLabScopeMemory(actor, labMeta.labId);
     return {
       id,
       praktikumId,
@@ -878,6 +877,9 @@ function mapScheduleDoc(id: string, data: Record<string, unknown>): Jadwal {
       ? { labId: data.labId.trim() }
       : {}),
     topik: String(data.topik ?? 'Praktikum'),
+    ...(typeof data.courseId === 'string' ? { courseId: data.courseId } : {}),
+    ...(typeof data.aktif === 'boolean' ? { aktif: data.aktif } : {}),
+    ...(typeof data.status === 'string' ? { status: data.status } : {}),
   };
 }
 
@@ -1229,6 +1231,7 @@ export function subscribePracticumRealtime(
       collection(db, 'labAssignments'),
       where('uid', '==', currentUser.id),
     );
+    let assignmentScopeKey: string | undefined;
     function syncLabs(labIds: string[], schedulingLabs: string[]) {
       callbacks.onAssignedLabs?.(labIds, schedulingLabs);
       const nextSet = new Set(labIds);
@@ -1237,22 +1240,31 @@ export function subscribePracticumRealtime(
       emitSchedules();
       emitSessions();
     }
+    function clearCatalogScope() {
+      clearTimeout(refreshTimer);
+      scopedClasses = [];
+      scopedMembers = [];
+      callbacks.onLeaveScopes?.([]);
+      legacyKey = '';
+      legacyUnsubs.forEach((unsubscribe) => unsubscribe());
+      legacyUnsubs = [];
+      legacySchedules.clear();
+      legacySessions.clear();
+      syncLabs([], []);
+      emitClasses();
+      emitMembers();
+    }
     const unsubAssignments = onSnapshot(
       assignmentsQuery,
       (snap) => {
+        const nextScopeKey = JSON.stringify(snap.docs.filter((item) => item.data().active === true).map((item) => {
+          const data = item.data();
+          return [item.id, data.labId, data.classId, data.courseId];
+        }));
+        if (nextScopeKey === assignmentScopeKey) return;
+        assignmentScopeKey = nextScopeKey;
         const request = ++catalogRequest;
-        clearTimeout(refreshTimer);
-        scopedClasses = [];
-        scopedMembers = [];
-        callbacks.onLeaveScopes?.([]);
-        legacyKey = '';
-        legacyUnsubs.forEach((unsubscribe) => unsubscribe());
-        legacyUnsubs = [];
-        legacySchedules.clear();
-        legacySessions.clear();
-        syncLabs([], []);
-        emitClasses();
-        emitMembers();
+        clearCatalogScope();
         function refreshCatalog() {
           void postSchedule(asprakUid, { action: 'classes' }).then((catalog) => {
             if (request !== catalogRequest) return;
@@ -1297,7 +1309,11 @@ export function subscribePracticumRealtime(
         }
         if (snap.docs.some((item) => item.data().active === true)) refreshCatalog();
       },
-      (err) => callbacks.onError(`Gagal memuat penugasan laboratorium: ${err.message}`),
+      (err) => {
+        ++catalogRequest;
+        clearCatalogScope();
+        callbacks.onError(`Gagal memuat penugasan laboratorium: ${err.message}`);
+      },
     );
 
     return () => {
@@ -1327,6 +1343,8 @@ export function subscribePracticumRealtime(
               nama: String(data.nama ?? data.name ?? d.id),
               praktikumId: String(data.praktikumId ?? 'praktikum-ppk'),
               asistenId: data.createdBy ? String(data.createdBy) : undefined,
+              labId: typeof data.labId === 'string' ? data.labId : undefined,
+              aktif: typeof data.aktif === 'boolean' ? data.aktif : undefined,
             };
           });
         callbacks.onClasses(list);

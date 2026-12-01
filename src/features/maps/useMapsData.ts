@@ -33,8 +33,9 @@ function activityError(error: unknown): string {
     : 'Sebagian data aktivitas gagal dimuat.';
 }
 
-export function useLaboratoryData(focused: boolean) {
-  const [state, setState] = useState<{ snapshot?: LaboratorySnapshot; error?: string }>({});
+export function useLaboratoryData(focused: boolean, assignedLabIds?: readonly string[], owner?: string) {
+  const scope = JSON.stringify([owner, assignedLabIds ?? null]);
+  const [state, setState] = useState<{ scope?: string; snapshot?: LaboratorySnapshot; error?: string }>({});
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -43,6 +44,7 @@ export function useLaboratoryData(focused: boolean) {
     function onError(error: unknown) {
       if (!active) return;
       setState({
+        scope,
         error: isPermissionDenied(error)
           ? 'Akses data laboratorium ditolak Firestore.'
           : 'Data laboratorium gagal dimuat. Periksa koneksi lalu coba lagi.',
@@ -50,9 +52,10 @@ export function useLaboratoryData(focused: boolean) {
     }
     let unsubscribe: (() => void) | undefined;
     try {
+      const [, ids] = JSON.parse(scope) as [string | null, string[] | null];
       unsubscribe = subscribeLaboratories((snapshot) => {
-        if (active) setState({ snapshot });
-      }, onError);
+        if (active) setState({ scope, snapshot });
+      }, onError, ids ?? undefined);
     } catch (error) {
       onError(error);
     }
@@ -60,10 +63,10 @@ export function useLaboratoryData(focused: boolean) {
       active = false;
       unsubscribe?.();
     };
-  }, [focused, attempt]);
+  }, [focused, attempt, scope]);
 
   return {
-    ...state,
+    ...(state.scope === scope ? state : {}),
     retry: () => {
       setState({});
       setAttempt((previous) => previous + 1);
@@ -202,6 +205,7 @@ export function useMapsActivity(
 
   return {
     activities,
+    labIds: isAsprakScope ? membership?.ids ?? [] : undefined,
     classes,
     error: membership?.error ?? entries?.find((entry) => entry.error)?.error,
     cached: membership?.cached || entries?.some((entry) => Object.values(entry.cached).some(Boolean)),

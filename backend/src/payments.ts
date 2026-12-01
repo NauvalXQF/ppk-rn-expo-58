@@ -6,7 +6,7 @@ import { HttpError } from './middleware/errorHandler.ts';
 import { verifyFirebaseToken } from './middleware/verifyFirebaseToken.ts';
 import type { FirebaseIdentityAdapter } from './config/firebaseAdmin.ts';
 import { snapPageMs, verifyWebhook, type Checkout, type Gateway, type ProviderStatus } from './midtrans.ts';
-import { approvedLeaveExists, readFineEvidence } from './paymentEvidence.ts';
+import { approvedLeaveExists, isApprovedLeaveForSession, readFineEvidence } from './paymentEvidence.ts';
 import { enqueuePaymentEvent, paymentEventId } from './paymentEvents.ts';
 
 export function mapProviderStatus(data: ProviderStatus) {
@@ -150,7 +150,15 @@ export function paymentEngine(db: Firestore, gateway: Gateway, secret: string) {
         && (data.status === 'deny' || data.status === 'cancel');
       if (alreadySuccessful && !reversal && status !== 'anomaly'
         && (status !== 'success' || order.midtransTransactionId === data.transactionId)) return;
-      const excused = status === 'success' && await approvedLeaveExists(tx, db, order.sessionId, order.uid);
+      const excused = (status === 'success' || canRetry) && await approvedLeaveExists(tx, db, order.sessionId, order.uid);
+      let waiverProven = false;
+      if (canRetry && excused) {
+        const [leaveSnapshot, sessionSnapshot] = await tx.getAll(
+          db.doc(`leaveRequests/${order.sessionId}_${order.uid}`), db.doc(`sessions/${order.sessionId}`),
+        );
+        const classId = sessionSnapshot.data()?.classId;
+        waiverProven = docId(classId) && isApprovedLeaveForSession(leaveSnapshot.data(), order.sessionId, order.uid, classId);
+      }
       const anomaly = reversal || status === 'anomaly' || !fine || fine.uid !== order.uid || fine.amount !== order.grossAmount
         || (status === 'success' && (excused || historical || !isLatest || fine.status === 'waived' || fine.status === 'paid'
           || fine.reconciliationRequired || alreadySuccessful));
@@ -167,12 +175,12 @@ export function paymentEngine(db: Firestore, gateway: Gateway, secret: string) {
       if (!isLatest || (fine.status !== 'pending_payment' && fine.status !== 'unpaid')) return;
       if (order.retryable && status !== 'success') return;
       if (order.status === status && order.midtransTransactionId === data.transactionId
-        && order.midtransTransactionStatus === data.status && order.retryable === canRetry && !leaseId) return;
+        && order.midtransTransactionStatus === data.status && order.retryable === (canRetry && !waiverProven) && !leaseId) return;
 
       const event = status === 'success' ? 'payment_success' : status === 'failed' ? 'payment_failed' : null;
       const eventExists = event
         ? (await tx.get(db.doc('notifications/' + paymentEventId(event, order.fineId, data.orderId)))).exists : false;
-      tx.update(orderRef, { status, retryable: canRetry, revision: revision + 1,
+      tx.update(orderRef, { status, retryable: canRetry && !waiverProven, revision: revision + 1,
         midtransTransactionId: data.transactionId, midtransTransactionStatus: data.status,
         paymentType: data.paymentType, transactionTime: data.transactionTime,
         ...(leaseId || status === 'success' || !(order.leaseUntil > now) ? { leaseId: null, leaseUntil: 0 } : {}),
@@ -181,9 +189,9 @@ export function paymentEngine(db: Firestore, gateway: Gateway, secret: string) {
       if (status === 'success') {
         tx.update(fineRef, { status: 'paid', paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
       } else if (canRetry) {
-        tx.update(fineRef, { status: 'unpaid', updatedAt: FieldValue.serverTimestamp() });
+        tx.update(fineRef, { status: waiverProven ? 'waived' : 'unpaid', updatedAt: FieldValue.serverTimestamp() });
       }
-      if (event && !eventExists) enqueuePaymentEvent(tx, db, event, order.uid, order.fineId, data.orderId);
+      if (event && !eventExists) enqueuePaymentEvent(tx, db, event, order.uid, order.fineId, data.orderId, fine.labId);
     });
   }
 
@@ -231,9 +239,9 @@ export function registerPayments(router: Router, identity: FirebaseIdentityAdapt
     if (!docId(fineId)) throw new HttpError('INVALID_INPUT');
     const uid: string = res.locals.auth.uid;
     await db.runTransaction(async (tx) => {
-      await readFineEvidence(tx, db, fineId, uid, true);
-      if (!(await tx.get(db.doc('notifications/' + paymentEventId('fine_created', fineId)))).exists) {
-        enqueuePaymentEvent(tx, db, 'fine_created', uid, fineId);
+      const { fine } = await readFineEvidence(tx, db, fineId, uid, true);
+      if (fine.status !== 'waived' && !(await tx.get(db.doc('notifications/' + paymentEventId('fine_created', fineId)))).exists) {
+        enqueuePaymentEvent(tx, db, 'fine_created', uid, fineId, undefined, fine.labId);
       }
     });
     res.sendStatus(204);

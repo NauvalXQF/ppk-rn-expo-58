@@ -12,7 +12,6 @@ import {
 } from 'react';
 
 import { initialState } from '@/data/dummy';
-import { postSchedule } from '@/services/scheduleApi';
 import {
   subscribeAttendancesRealtime,
   submitAttendanceToFirestore,
@@ -102,10 +101,10 @@ function isSamePengguna(a: Pengguna | null, b: Pengguna): boolean {
   return false;
 }
 
-function canActOnSlotInReducer(user: Pengguna | null, slot: { kelasId: string; labId?: string }): boolean {
+function canActOnSlotInReducer(user: Pengguna | null, slot: { labId?: string }): boolean {
   if (!isStaffUser(user)) return false;
   if (user.peran === 'asprak' && Array.isArray(user.assignedLabIds)) {
-    return user.assignedLabIds.includes(slot.labId ?? slot.kelasId);
+    return Boolean(slot.labId && user.assignedLabIds.includes(slot.labId));
   }
   return true;
 }
@@ -113,12 +112,7 @@ function canActOnSlotInReducer(user: Pengguna | null, slot: { kelasId: string; l
 function notificationAudience(actor: Pengguna | null, isRemote: boolean, fallbackMembers: Praktikan[]) {
   return {
     fallbackMembers,
-    ...(isRemote && actor?.peran === 'asprak' ? {
-      resolveClassMemberUids: async (classId: string) => {
-        const { members } = await postSchedule(actor.id, { action: 'classes' });
-        return [...new Set(members.filter((item) => item.kelasId === classId).map((item) => item.id))];
-      },
-    } : {}),
+    ...(isRemote && actor ? { actorUid: actor.id } : {}),
   };
 }
 

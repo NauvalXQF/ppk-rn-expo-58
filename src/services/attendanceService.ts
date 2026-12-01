@@ -2,30 +2,24 @@ import {
   collection,
   doc,
   onSnapshot,
-  runTransaction,
-  serverTimestamp,
   type Unsubscribe,
 } from 'firebase/firestore';
 
 import {
-  buildFineDocumentPayload,
   buildFineId,
-  dispatchFineCreatedNotification,
   evaluateAttendanceLateness,
 } from '@/services/fines/fineCalculationService';
 import {
-  DEFAULT_GEOFENCE_RADIUS_METERS,
   evaluateGeofence,
   isValidCoordinate,
   resolveSessionLabTarget,
 } from '@/services/location/geofenceService';
-import { getDb, toStatusSesi } from '@/services/practicumService';
+import { getDb } from '@/services/practicumService';
 import { isPraktikanInClass } from '@/store/selectors';
 import { evaluateSessionScheduleWindow } from '@/utils/date';
-import type { FineCreatedNotificationInput } from '@/types/fine';
+import { requestPracticumApi } from '@/services/practicumApi';
 import type {
   GeoAttendancePayload,
-  GeoPoint,
   LabGeofenceTarget,
 } from '@/types/geoAttendance';
 import { isStaffUser, type Pengguna, type Presensi, type Sesi } from '@/types/models';
@@ -39,41 +33,6 @@ export interface SubmitAttendanceInput {
   alreadyAttendedLocally?: boolean;
   geo?: GeoAttendancePayload;
   labTarget?: LabGeofenceTarget;
-}
-
-function resolveTargetFromFirestoreSession(
-  sessionData: Record<string, unknown>,
-  fallbackTarget: LabGeofenceTarget,
-): { labNama: string; coordinates: GeoPoint; radiusMeters: number } {
-  const rawCoords = sessionData.labCoordinates as Partial<GeoPoint> | undefined;
-  const rawRadius = sessionData.radiusMeters;
-  const radiusMeters =
-    typeof rawRadius === 'number' && Number.isFinite(rawRadius) && rawRadius > 0
-      ? rawRadius
-      : fallbackTarget.radiusMeters || DEFAULT_GEOFENCE_RADIUS_METERS;
-  const labNama =
-    typeof sessionData.labNama === 'string' && sessionData.labNama.trim()
-      ? sessionData.labNama.trim()
-      : typeof sessionData.ruang === 'string' && sessionData.ruang.trim()
-        ? sessionData.ruang.trim()
-        : fallbackTarget.labNama;
-
-  if (isValidCoordinate(rawCoords)) {
-    return {
-      labNama,
-      coordinates: {
-        latitude: rawCoords.latitude,
-        longitude: rawCoords.longitude,
-      },
-      radiusMeters,
-    };
-  }
-
-  return {
-    labNama,
-    coordinates: fallbackTarget.coordinates,
-    radiusMeters,
-  };
 }
 
 export async function submitAttendanceToFirestore(
@@ -113,6 +72,17 @@ export async function submitAttendanceToFirestore(
     })
   ) {
     throw new Error('Koordinat GPS presensi tidak valid.');
+  }
+
+  if (getDb()) {
+    const { latitude, longitude, accuracy } = input.geo;
+    const saved = await requestPracticumApi<Presensi>(actor.id, 'attendance', {
+      sessionId: sesiId, latitude, longitude, accuracy: accuracy ?? 0, catatan: trimmedCatatan,
+    });
+    if (saved.sesiId !== sesiId || saved.praktikanId !== actor.id || saved.geofenceStatus !== 'in_radius') {
+      throw new Error('Respons presensi tidak sesuai dengan akun atau sesi.');
+    }
+    return saved;
   }
 
   const waktuPresensi = input.waktuPresensi ?? new Date().toISOString();
@@ -156,229 +126,7 @@ export async function submitAttendanceToFirestore(
       ? input.geo.accuracy
       : 0;
 
-  let finalDistanceMeters = localVerification.distanceMeters;
-  let finalEvaluation = input.localSesi
-    ? evaluateAttendanceLateness({
-        session: input.localSesi,
-        recordedAt: presensiDate,
-      })
-    : evaluateAttendanceLateness({
-        session: {},
-        recordedAt: presensiDate,
-      });
-  let finalFineId: string | null = finalEvaluation.shouldCreateFine
-    ? deterministicFineId
-    : null;
-  let createdFineNotification: FineCreatedNotificationInput | null = null;
-
-  const db = getDb();
-  if (db) {
-    const sessionRef = doc(db, 'sessions', sesiId);
-    // Sesuai data-model.md §2C: lokasi dokumen tetap sessions/{sessionId}/attendances/{auth.uid}
-    const attendanceRef = doc(db, 'sessions', sesiId, 'attendances', actor.id);
-    const fineRef = doc(db, 'fines', deterministicFineId);
-
-    try {
-      await runTransaction(db, async (tx) => {
-      const [sessionSnap, attSnap, fineSnap] = await Promise.all([
-        tx.get(sessionRef),
-        tx.get(attendanceRef),
-        tx.get(fineRef),
-      ]);
-
-      if (!sessionSnap.exists()) {
-        throw new Error('Sesi praktikum tidak ditemukan di database.');
-      }
-
-      const sessionData = sessionSnap.data() as Record<string, unknown>;
-      const status = toStatusSesi(
-        sessionData.status,
-        sessionData.openedAt,
-        sessionData.closedAt,
-      );
-      if (status !== 'dibuka') {
-        throw new Error('Presensi ditolak: Sesi tidak sedang dibuka.');
-      }
-
-      const sessionClassId = String(
-        sessionData.classId ?? sessionData.kelasId ?? actor.kelasId,
-      );
-      if (!isPraktikanInClass(actor, sessionClassId)) {
-        throw new Error('Presensi ditolak: Anda tidak terdaftar di kelas sesi ini.');
-      }
-
-      const serverScheduleCheck = evaluateSessionScheduleWindow(
-        {
-          tanggal: typeof sessionData.tanggal === 'string' ? sessionData.tanggal : undefined,
-          jamMulai: typeof sessionData.jamMulai === 'string' ? sessionData.jamMulai : undefined,
-          jamSelesai: typeof sessionData.jamSelesai === 'string' ? sessionData.jamSelesai : undefined,
-        },
-        presensiDate,
-      );
-      if (!serverScheduleCheck.isWithinSchedule) {
-        throw new Error(
-          serverScheduleCheck.message ?? 'Presensi ditolak: Di luar jadwal sesi yang ditentukan.',
-        );
-      }
-
-      if (attSnap.exists()) {
-        throw new Error(
-          'Presensi ganda ditolak: Anda sudah melakukan presensi pada sesi ini.',
-        );
-      }
-
-      const sessionLabId =
-        typeof sessionData.labId === 'string' && sessionData.labId.trim()
-          ? sessionData.labId.trim()
-          : '';
-      const masterLabSnap = sessionLabId
-        ? await tx.get(doc(db, 'laboratories', sessionLabId))
-        : null;
-      const masterLabData =
-        masterLabSnap?.exists() && masterLabSnap.data().aktif !== false
-          ? (masterLabSnap.data() as Record<string, unknown>)
-          : null;
-      const masterLabCoords = masterLabData
-        ? {
-            latitude: Number(masterLabData.latitude),
-            longitude: Number(masterLabData.longitude),
-          }
-        : undefined;
-      const effectiveSessionTargetData =
-        masterLabData && isValidCoordinate(masterLabCoords)
-          ? {
-              ...sessionData,
-              labCoordinates: masterLabCoords,
-              radiusMeters:
-                typeof masterLabData.radiusMeters === 'number' &&
-                Number.isFinite(masterLabData.radiusMeters) &&
-                masterLabData.radiusMeters > 0
-                  ? masterLabData.radiusMeters
-                  : sessionData.radiusMeters,
-              labNama:
-                typeof masterLabData.nama === 'string' &&
-                masterLabData.nama.trim()
-                  ? masterLabData.nama.trim()
-                  : sessionData.labNama,
-            }
-          : sessionData;
-
-      const serverTarget = resolveTargetFromFirestoreSession(
-        effectiveSessionTargetData,
-        fallbackTarget,
-      );
-      const serverVerification = evaluateGeofence(
-        {
-          latitude: input.geo!.latitude,
-          longitude: input.geo!.longitude,
-          accuracy: normalizedAccuracy,
-        },
-        serverTarget,
-      );
-      if (!serverVerification.isWithinRadius) {
-        throw new Error(serverVerification.message);
-      }
-
-      finalDistanceMeters = serverVerification.distanceMeters;
-      finalEvaluation = evaluateAttendanceLateness({
-        session: {
-          tanggal:
-            typeof sessionData.tanggal === 'string' ? sessionData.tanggal : undefined,
-          jamMulai:
-            typeof sessionData.jamMulai === 'string' ? sessionData.jamMulai : undefined,
-          openedAt: sessionData.openedAt,
-          gracePeriodMinutes: sessionData.gracePeriodMinutes,
-          lateFineAmount: sessionData.lateFineAmount,
-        },
-        recordedAt: presensiDate,
-      });
-      finalFineId = finalEvaluation.shouldCreateFine ? deterministicFineId : null;
-
-      // Sesuai data-model.md §2C & Sprint 4 §2E
-      tx.set(attendanceRef, {
-        uid: actor.id,
-        sessionId: sesiId,
-        classId: sessionClassId,
-        status: 'hadir',
-        recordedAt: serverTimestamp(),
-        waktuPresensi,
-        latitude: input.geo!.latitude,
-        longitude: input.geo!.longitude,
-        accuracy: normalizedAccuracy,
-        distanceMeters: finalDistanceMeters,
-        geofenceStatus: 'in_radius',
-        catatan: trimmedCatatan ?? null,
-        lateStatus: finalEvaluation.lateStatus,
-        lateMinutes: finalEvaluation.lateMinutes,
-        graceDeadlineAt: finalEvaluation.graceDeadlineAt,
-        fineId: finalFineId,
-      });
-
-      if (finalEvaluation.shouldCreateFine && !fineSnap.exists()) {
-        const courseId =
-          typeof sessionData.courseId === 'string' && sessionData.courseId.trim()
-            ? sessionData.courseId.trim()
-            : typeof sessionData.praktikumId === 'string' && sessionData.praktikumId.trim()
-              ? sessionData.praktikumId.trim()
-              : 'praktikum-ppk';
-        const labId = sessionLabId || sessionClassId;
-        const labNama = serverTarget.labNama;
-        const sessionTopik =
-          typeof sessionData.topik === 'string' && sessionData.topik.trim()
-            ? sessionData.topik.trim()
-            : 'Sesi Praktikum';
-        const sessionTanggal =
-          typeof sessionData.tanggal === 'string' && sessionData.tanggal.trim()
-            ? sessionData.tanggal.trim()
-            : waktuPresensi.slice(0, 10);
-
-        const finePayload = buildFineDocumentPayload({
-          sessionId: sesiId,
-          uid: actor.id,
-          praktikanNama: actor.nama,
-          praktikanNim: actor.nim,
-          courseId,
-          classId: sessionClassId,
-          labId,
-          labNama,
-          sessionTopik,
-          sessionTanggal,
-          waktuPresensi,
-          lateMinutes: finalEvaluation.lateMinutes,
-          amount: finalEvaluation.fineAmount,
-        });
-
-        tx.set(fineRef, {
-          ...finePayload,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-
-        createdFineNotification = {
-          fineId: deterministicFineId,
-          uid: actor.id,
-          sessionId: sesiId,
-          sessionTopik,
-          labNama,
-          lateMinutes: finalEvaluation.lateMinutes,
-          amount: finalEvaluation.fineAmount,
-        };
-      }
-      });
-    } catch (err) {
-      const code = (err as { code?: string } | null)?.code;
-      if (code === 'permission-denied') {
-        throw new Error(
-          'Presensi ditolak oleh server. Pastikan Anda berada di dalam radius lab dan tanggal/waktu perangkat disinkronkan secara otomatis.',
-        );
-      }
-      throw err;
-    }
-
-    if (createdFineNotification) {
-      dispatchFineCreatedNotification(createdFineNotification).catch(() => {});
-    }
-  }
+  const evaluation = evaluateAttendanceLateness({ session: input.localSesi ?? {}, recordedAt: presensiDate });
 
   return {
     id: `pres-${sesiId}-${actor.id}`,
@@ -389,12 +137,12 @@ export async function submitAttendanceToFirestore(
     latitude: input.geo.latitude,
     longitude: input.geo.longitude,
     accuracy: normalizedAccuracy,
-    distanceMeters: finalDistanceMeters,
+    distanceMeters: localVerification.distanceMeters,
     geofenceStatus: 'in_radius',
-    lateStatus: finalEvaluation.lateStatus,
-    lateMinutes: finalEvaluation.lateMinutes,
-    graceDeadlineAt: finalEvaluation.graceDeadlineAt,
-    fineId: finalFineId,
+    lateStatus: evaluation.lateStatus,
+    lateMinutes: evaluation.lateMinutes,
+    graceDeadlineAt: evaluation.graceDeadlineAt,
+    fineId: evaluation.shouldCreateFine ? deterministicFineId : null,
   };
 }
 

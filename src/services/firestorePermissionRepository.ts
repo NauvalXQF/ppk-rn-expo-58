@@ -159,6 +159,18 @@ export const firestorePermissionRepository: PermissionRepository = {
           );
         }
 
+        if (patch.status === 'approved') {
+          const fineRef = doc(db, 'fines', requestId);
+          const fine = (await tx.get(fineRef)).data();
+          if (fine?.status === 'unpaid') {
+            if (fine.uid !== currentData.uid || fine.sessionId !== currentData.sessionId
+              || (fine.classId != null && fine.classId !== currentData.classId)) {
+              throw new PermissionValidationError('Identitas tagihan denda tidak sesuai dengan pengajuan izin.');
+            }
+            tx.update(fineRef, { status: 'waived', updatedAt: serverTimestamp() });
+          }
+        }
+
         // Hanya ubah 5 field yang diizinkan pada `firestore.rules`.
         tx.update(docRef, {
           status: patch.status,

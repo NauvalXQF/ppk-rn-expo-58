@@ -3,6 +3,7 @@ import { FieldValue, type DocumentData, type Firestore } from 'firebase-admin/fi
 import type { FirebaseIdentityAdapter } from './config/firebaseAdmin.ts';
 import { HttpError } from './middleware/errorHandler.ts';
 import { verifyFirebaseToken, type AuthenticatedUser } from './middleware/verifyFirebaseToken.ts';
+import { requireLabStaff } from './attendance.ts';
 
 import { isActiveSchedule, isEndedDatedSchedule, overlapDay, readInterval, scheduleDay, weeklySlot, type Interval } from './scheduleIntervals.ts';
 
@@ -100,14 +101,15 @@ export async function writeSchedule(db: Firestore, actor: AuthenticatedUser, inp
     async function requireAssignedLab(labId: unknown) {
       if (actor.role !== 'asprak') return;
       if (!documentId(labId)) throw new HttpError('SCHEDULE_LAB_FORBIDDEN');
-      const assignment = (await tx.get(db.doc(`labAssignments/${labId}_${actor.uid}`))).data();
-      if (assignment?.active !== true || (assignment.uid !== undefined && assignment.uid !== actor.uid)) {
-        throw new HttpError('SCHEDULE_LAB_FORBIDDEN');
-      }
-      if (assignment.labId !== labId
-        || (assignment.classId !== undefined && assignment.classId !== labId)
-        || (assignment.courseId !== undefined && assignment.courseId !== courseId)) {
-        throw new HttpError('SCHEDULE_LAB_FORBIDDEN');
+      const lab = (await tx.get(db.doc(`laboratories/${labId}`))).data();
+      if (!lab || lab.courseId !== courseId) throw new HttpError('SCHEDULE_LAB_FORBIDDEN');
+      try {
+        await requireLabStaff(tx, db, actor, labId, lab);
+        const assignment = (await tx.get(db.doc(`labAssignments/${labId}_${actor.uid}`))).data();
+        if (assignment?.labId !== labId) throw new HttpError('FORBIDDEN');
+      } catch (error) {
+        if (error instanceof HttpError && error.code === 'FORBIDDEN') throw new HttpError('SCHEDULE_LAB_FORBIDDEN');
+        throw error;
       }
     }
     if (current) await requireAssignedLab(current.labId || classroom?.labId);
@@ -245,14 +247,12 @@ export function registerSchedules(api: Router, identity: FirebaseIdentityAdapter
         const labId = data.labId ?? linkedClass?.labId;
         if (data.active !== true || !documentId(labId) || item.id !== `${labId}_${actor.uid}`) return;
         const lab = (await db.doc(`laboratories/${labId}`).get()).data();
-        if (documentId(lab?.courseId)
+        if (lab?.aktif === true && documentId(lab.courseId)
           && (!linkedClass || linkedClass.praktikumId === lab.courseId)
           && (data.courseId === undefined || data.courseId === lab.courseId)) {
           physicalLabs.set(labId, lab.courseId);
-          if (lab.aktif === true) {
-            courses.add(lab.courseId);
-            if (data.labId === labId && (data.classId === undefined || data.classId === labId)) schedulingLabIds.add(labId);
-          }
+          courses.add(lab.courseId);
+          if (data.labId === labId) schedulingLabIds.add(labId);
         }
       }));
       const classes = await Promise.all([...courses].map(async (courseId) => {
@@ -320,7 +320,7 @@ export function registerSchedules(api: Router, identity: FirebaseIdentityAdapter
       }));
       const rosters = await Promise.all([...rosterClasses].map(async ([classId, classCourses]) => {
         const classroom = await readClass(classId);
-        if (!classroom || !classCourses.has(classroom.praktikumId)) return [];
+        if (!classroom || classroom.archived === true || classroom.aktif === false || !classCourses.has(classroom.praktikumId)) return [];
         const members = await db.collection('classMembers').where('classId', '==', classId).get();
         return members.docs.flatMap((item) => {
           const data = item.data();

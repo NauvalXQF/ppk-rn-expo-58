@@ -1,15 +1,13 @@
 import {
-  addDoc,
   collection,
   getDocs,
-  onSnapshot,
   query,
-  serverTimestamp,
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
 
 import { getDb } from '@/services/practicumService';
+import { requestPracticumApi } from '@/services/practicumApi';
 import { resolvePaymentNotificationRoute } from '@/services/payments/paymentData';
 import { registerFineCreatedNotifier } from '@/services/fines/fineCalculationService';
 import {
@@ -68,6 +66,7 @@ export interface NotificationAuditStore {
 }
 
 export interface DispatchOptions {
+  actorUid?: string;
   tokenRepository?: TokenRegistryRepository;
   auditStore?: NotificationAuditStore;
   fallbackMembers?: Praktikan[];
@@ -404,65 +403,34 @@ function mapNotificationDoc(
 }
 
 const firestoreNotificationStore: NotificationAuditStore = {
-  async record(entry) {
-    const db = getDb();
-    if (!db) {
-      return defaultNotificationStore.record(entry);
-    }
-    const createdAtIso = new Date().toISOString();
-    const docRef = await addDoc(collection(db, 'notifications'), {
-      recipientUid: entry.recipientUid,
-      type: entry.type,
-      title: entry.title,
-      body: entry.body,
-      data: entry.data,
-      status: entry.status,
-      createdAt: serverTimestamp(),
-    });
-    return {
-      ...entry,
-      id: docRef.id,
-      data: { ...entry.data, notificationId: docRef.id },
-      createdAt: createdAtIso,
-    };
-  },
+  record: defaultNotificationStore.record,
 
   subscribeForUser(uid, onData, onError) {
-    const cleanUid = uid.trim();
-    if (!cleanUid) {
-      onData([]);
-      return () => {};
-    }
-    const db = getDb();
-    if (!db) {
-      return defaultNotificationStore.subscribeForUser(cleanUid, onData, onError);
-    }
-
-    const q = query(
-      collection(db, 'notifications'),
-      where('recipientUid', '==', cleanUid),
-    );
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const items: NotificationAuditRecord[] = [];
-        for (const docSnap of snapshot.docs) {
-          const mapped = mapNotificationDoc(
-            docSnap.id,
-            docSnap.data() as Record<string, unknown>,
-          );
-          if (mapped) items.push(mapped);
-        }
-        onData(sortNotificationsNewestFirst(items));
-      },
-      (err) => {
-        onError?.(
-          err instanceof Error
-            ? err
-            : new Error('Gagal berlangganan notifikasi pengguna.'),
+    if (!getDb()) return defaultNotificationStore.subscribeForUser(uid, onData, onError);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const records = await requestPracticumApi<(Record<string, unknown> & { id: string })[]>(
+          uid, 'notification-inbox', undefined, controller.signal,
         );
-      },
-    );
+        if (controller.signal.aborted) return;
+        const items = records.flatMap((record) => {
+          const item = mapNotificationDoc(record.id, record);
+          return item ? [item] : [];
+        });
+        onData(sortNotificationsNewestFirst(items));
+      } catch (error) {
+        if (!controller.signal.aborted) onError?.(error instanceof Error ? error : new Error('Gagal memuat notifikasi.'));
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(refresh, 15_000);
+      }
+    }
+    void refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   },
 };
 
@@ -674,6 +642,13 @@ export async function notifySessionOpened(
   options: DispatchOptions = {},
 ): Promise<NotificationDispatchResult> {
   const payload = buildSessionOpenedPayload(input);
+  if (getDb() && !options.tokenRepository && !options.auditStore) {
+    const eventType = 'session_opened';
+    if (!options.actorUid) throw new Error('Akun petugas diperlukan untuk mengirim notifikasi.');
+    await requestPracticumApi(options.actorUid, 'activity-notifications', { type: eventType, sessionId: input.sessionId });
+    return { eventType, payload, recipientUids: [], attemptedTokens: 0, deliveredTokens: 0,
+      failedTokens: [], invalidTokens: [], auditRecordIds: [] };
+  }
   const recipientUids = options.resolveClassMemberUids
     ? await options.resolveClassMemberUids(input.classId)
     : await getActiveClassMemberUids(input.classId, options.fallbackMembers);
@@ -690,6 +665,13 @@ export async function notifyScheduleChanged(
   options: DispatchOptions = {},
 ): Promise<NotificationDispatchResult> {
   const payload = buildScheduleChangedPayload(input);
+  if (getDb() && !options.tokenRepository && !options.auditStore) {
+    const eventType = 'schedule_changed';
+    if (!options.actorUid) throw new Error('Akun petugas diperlukan untuk mengirim notifikasi.');
+    await requestPracticumApi(options.actorUid, 'activity-notifications', { type: eventType, sessionId: input.sessionId, scheduleId: input.scheduleId });
+    return { eventType, payload, recipientUids: [], attemptedTokens: 0, deliveredTokens: 0,
+      failedTokens: [], invalidTokens: [], auditRecordIds: [] };
+  }
   const recipientUids = options.resolveClassMemberUids
     ? await options.resolveClassMemberUids(input.classId)
     : await getActiveClassMemberUids(input.classId, options.fallbackMembers);
@@ -706,6 +688,13 @@ export async function notifyLeaveDecided(
   options: DispatchOptions = {},
 ): Promise<NotificationDispatchResult> {
   const payload = buildLeaveDecidedPayload(input);
+  if (getDb() && !options.tokenRepository && !options.auditStore) {
+    const eventType = 'leave_decided';
+    if (!options.actorUid) throw new Error('Akun petugas diperlukan untuk mengirim notifikasi.');
+    await requestPracticumApi(options.actorUid, 'activity-notifications', { type: eventType, requestId: input.requestId });
+    return { eventType, payload, recipientUids: [], attemptedTokens: 0, deliveredTokens: 0,
+      failedTokens: [], invalidTokens: [], auditRecordIds: [] };
+  }
   const recipientUids = input.recipientUid.trim() ? [input.recipientUid.trim()] : [];
 
   return dispatchNotificationToUids('leave_decided', recipientUids, payload, options);

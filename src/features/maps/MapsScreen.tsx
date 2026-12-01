@@ -28,8 +28,8 @@ export function MapsScreen({ actor }: { actor: ProfilPengguna }) {
   const sitemap = useSitemap();
   const isAssistant = actor.role === 'asisten' || actor.role === 'asprak' || actor.role === 'aslab';
   const canManageLab = actor.role === 'aslab';
-  const laboratories = useLaboratoryData(focused);
   const activity = useMapsActivity(actor.uid, actor.role, focused);
+  const laboratories = useLaboratoryData(focused, activity.labIds, actor.uid);
   const { state: location, retry: retryLocation } = useUserLocation(focused);
   const point = focused && location.status === 'located' ? location.point : undefined;
   const [selectedId, setSelectedId] = useState<string>();

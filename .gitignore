@@ -31,8 +31,9 @@ yarn-error.*
 *.pem
 
 # local env files
-.env
-.env*.local
+.[Ee][Nn][Vv]*
+*.[Ee][Nn][Vv]
+*.[Ee][Nn][Vv].*
 !.env.example
 /google-services.json
 
@@ -40,6 +41,15 @@ yarn-error.*
 *firebase-adminsdk*.json
 *ppk-expo-fcm*.json
 service-account*.json
+*service*account*.json
+*credential*.json
+*private*key*.json
+*.pfx
+*.keystore
+id_rsa
+id_ed25519
+credentials/
+secrets/
 
 # typescript
 *.tsbuildinfo

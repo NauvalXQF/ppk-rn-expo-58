@@ -257,6 +257,7 @@ export function selectRiwayatPraktikan(
   state: AppState,
   praktikanId: string,
   approvedLeavesOverride?: ApprovedLeaveRef[],
+  ownedHistory: RiwayatItem[] = [],
 ): RiwayatItem[] {
   const praktikan =
     state.pengguna.find(
@@ -278,7 +279,7 @@ export function selectRiwayatPraktikan(
       return timeB - timeA; // sesi terbaru di atas
     });
 
-  return sesiList.map((sesi) => {
+  const items = sesiList.map((sesi): RiwayatItem => {
     const presensi =
       state.presensi.find(
         (p) => p.sesiId === sesi.id && p.praktikanId === praktikanId,
@@ -308,4 +309,14 @@ export function selectRiwayatPraktikan(
       approvedLeave,
     };
   });
+  const bySession = new Map(items.map((item) => [item.sesi.id, item]));
+  for (const history of ownedHistory) {
+    if (history.presensi?.praktikanId !== praktikanId || history.sesi.id !== history.presensi.sesiId) continue;
+    const active = bySession.get(history.sesi.id);
+    bySession.set(history.sesi.id, active && !history.archived && active.sesi.kelasId === history.sesi.kelasId
+      ? { ...active, presensi: history.presensi, status: 'hadir' } : history);
+  }
+  const historyTime = (item: RiwayatItem) => parseWibDateTimeMs(item.sesi.tanggal, item.sesi.jamMulai)
+    ?? (Date.parse(item.presensi?.waktuPresensi ?? '') || 0);
+  return [...bySession.values()].sort((a, b) => historyTime(b) - historyTime(a));
 }
