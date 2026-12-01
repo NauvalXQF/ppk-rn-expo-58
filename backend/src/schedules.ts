@@ -3,7 +3,7 @@ import { FieldValue, type DocumentData, type Firestore } from 'firebase-admin/fi
 import type { FirebaseIdentityAdapter } from './config/firebaseAdmin.ts';
 import { HttpError } from './middleware/errorHandler.ts';
 import { verifyFirebaseToken, type AuthenticatedUser } from './middleware/verifyFirebaseToken.ts';
-import { requireLabStaff } from './attendance.ts';
+import { requireClassStaff } from './attendance.ts';
 
 import { isActiveSchedule, isEndedDatedSchedule, overlapDay, readInterval, scheduleDay, weeklySlot, type Interval } from './scheduleIntervals.ts';
 
@@ -98,21 +98,19 @@ export async function writeSchedule(db: Firestore, actor: AuthenticatedUser, inp
     }
     const course = (await tx.get(db.doc(`courses/${courseId}`))).data();
     if (!course) throw new HttpError('COURSE_NOT_FOUND');
-    async function requireAssignedLab(labId: unknown) {
+    async function requireAssignedClass() {
       if (actor.role !== 'asprak') return;
-      if (!documentId(labId)) throw new HttpError('SCHEDULE_LAB_FORBIDDEN');
-      const lab = (await tx.get(db.doc(`laboratories/${labId}`))).data();
-      if (!lab || lab.courseId !== courseId) throw new HttpError('SCHEDULE_LAB_FORBIDDEN');
+      if (!classroom) throw new HttpError('SCHEDULE_CLASS_FORBIDDEN');
       try {
-        await requireLabStaff(tx, db, actor, labId, lab);
-        const assignment = (await tx.get(db.doc(`labAssignments/${labId}_${actor.uid}`))).data();
-        if (assignment?.labId !== labId) throw new HttpError('FORBIDDEN');
+        await requireClassStaff(tx, db, actor, classId, classroom);
       } catch (error) {
-        if (error instanceof HttpError && error.code === 'FORBIDDEN') throw new HttpError('SCHEDULE_LAB_FORBIDDEN');
+        if (error instanceof HttpError && error.code === 'FORBIDDEN') {
+          throw new HttpError('SCHEDULE_CLASS_FORBIDDEN');
+        }
         throw error;
       }
     }
-    if (current) await requireAssignedLab(current.labId || classroom?.labId);
+    await requireAssignedClass();
     if (archive) {
       const interval = current && readInterval(current);
       if (!current || current.classId !== classId || current.praktikumId !== courseId
@@ -135,10 +133,6 @@ export async function writeSchedule(db: Firestore, actor: AuthenticatedUser, inp
           throw new HttpError('SCHEDULE_LAB_REQUIRED');
         }
       }
-      if (actor.role === 'asprak' && !Object.hasOwn(current, 'labId')
-        && (await tx.get(db.doc(`laboratories/${classroom?.labId}`))).data()?.courseId !== courseId) {
-        throw new HttpError('SCHEDULE_LAB_FORBIDDEN');
-      }
       if (current?.archived !== true) {
         tx.update(ref, { archived: true, updatedAt: FieldValue.serverTimestamp() });
         tx.set(coordination, { updatedAt: FieldValue.serverTimestamp() });
@@ -160,7 +154,6 @@ export async function writeSchedule(db: Firestore, actor: AuthenticatedUser, inp
     if (!documentId(labId)) {
       throw new HttpError('SCHEDULE_LAB_REQUIRED');
     }
-    await requireAssignedLab(labId);
     const lab = (await tx.get(db.doc(`laboratories/${labId}`))).data();
     if (lab?.courseId !== courseId || lab.aktif !== true || typeof lab.nama !== 'string' || !lab.nama.trim()) {
       throw new HttpError('SCHEDULE_LAB_REQUIRED');
@@ -236,104 +229,70 @@ export function registerSchedules(api: Router, identity: FirebaseIdentityAdapter
     if (actor.role === 'praktikan') throw new HttpError('FORBIDDEN');
     if (req.body?.action === 'classes') {
       if (actor.role !== 'asprak' || Object.keys(req.body).length !== 1) throw new HttpError('FORBIDDEN');
-      const assignments = await db.collection('labAssignments').where('uid', '==', actor.uid).get();
+      const assignments = await db.collection('classAssignments').where('uid', '==', actor.uid).get();
       const courses = new Set<string>();
-      const physicalLabs = new Map<string, string>();
-      const schedulingLabIds = new Set<string>();
+      const assignedClasses = new Map<string, { id: string; nama: string; praktikumId: string; courseName?: string }>();
       await Promise.all(assignments.docs.map(async (item) => {
         const data = item.data();
-        const linkedClass = data.labId === undefined && documentId(data.classId)
-          ? (await db.doc(`classes/${data.classId}`).get()).data() : undefined;
-        const labId = data.labId ?? linkedClass?.labId;
-        if (data.active !== true || !documentId(labId) || item.id !== `${labId}_${actor.uid}`) return;
-        const lab = (await db.doc(`laboratories/${labId}`).get()).data();
-        if (lab?.aktif === true && documentId(lab.courseId)
-          && (!linkedClass || linkedClass.praktikumId === lab.courseId)
-          && (data.courseId === undefined || data.courseId === lab.courseId)) {
-          physicalLabs.set(labId, lab.courseId);
-          courses.add(lab.courseId);
-          if (data.labId === labId) schedulingLabIds.add(labId);
+        const classId = data.classId;
+        if (data.active !== true || !documentId(classId) || item.id !== `${classId}_${actor.uid}`) return;
+        const classroom = (await db.doc(`classes/${classId}`).get()).data();
+        if (!classroom || classroom.archived === true || classroom.aktif === false
+          || !documentId(classroom.praktikumId)
+          || (data.courseId !== undefined && data.courseId !== classroom.praktikumId)) {
+          return;
         }
-      }));
-      const classes = await Promise.all([...courses].map(async (courseId) => {
-        const snapshot = await db.collection('classes').where('praktikumId', '==', courseId).get();
-        return snapshot.docs.flatMap((item) => {
-          const data = item.data();
-          return data.archived === true || data.aktif === false ? [] : [{
-            id: item.id, nama: String(data.nama ?? data.name ?? item.id), praktikumId: courseId,
-            ...(typeof data.praktikumNama === 'string' ? { courseName: data.praktikumNama } : {}),
-          }];
+        courses.add(classroom.praktikumId);
+        assignedClasses.set(classId, {
+          id: classId,
+          nama: String(classroom.nama ?? classroom.name ?? classId),
+          praktikumId: classroom.praktikumId,
+          ...(typeof classroom.praktikumNama === 'string' ? { courseName: classroom.praktikumNama } : {}),
         });
       }));
-      const legacyScheduleLabs: Record<string, string> = Object.create(null);
-      const legacySessionLabs: Record<string, string> = Object.create(null);
-      const sessionScopes: { id: string; classId: string; labId: string }[] = [];
-      const rosterClasses = new Map<string, Set<string>>();
-      const classReads = new Map<string, Promise<DocumentData | undefined>>();
-      function readClass(classId: string) {
-        const existing = classReads.get(classId);
-        if (existing) return existing;
-        const request = db.doc(`classes/${classId}`).get().then((snapshot) => snapshot.data());
-        classReads.set(classId, request);
-        return request;
-      }
-      function addRosterClass(classId: string, courseId: string) {
-        const classCourses = rosterClasses.get(classId) ?? new Set<string>();
-        classCourses.add(courseId);
-        rosterClasses.set(classId, classCourses);
-      }
-      await Promise.all([...physicalLabs].map(async ([labId, courseId]) => {
-        const linked = await db.collection('classes').where('labId', '==', labId).get();
-        await Promise.all(linked.docs.filter((item) => item.data().praktikumId === courseId).map(async (kelas) => {
-          if (kelas.data().archived !== true) addRosterClass(kelas.id, courseId);
-          const [schedules, sessions] = await Promise.all(['schedules', 'sessions'].map((collection) =>
-            db.collection(collection).where('classId', '==', kelas.id).get()));
-          for (const item of schedules.docs) {
-            const data = item.data();
-            if ((data.labId == null || data.labId === '') && data.archived !== true && (data.praktikumId ?? courseId) === courseId) legacyScheduleLabs[item.id] = labId;
-          }
-          for (const item of sessions.docs) {
-            const data = item.data();
-            if ((data.labId != null && data.labId !== '') || (data.courseId ?? courseId) !== courseId || (data.praktikumId ?? courseId) !== courseId) continue;
-            legacySessionLabs[item.id] = labId;
-            sessionScopes.push({ id: item.id, classId: kelas.id, labId });
-            if (data.archived !== true) addRosterClass(kelas.id, courseId);
-          }
-        }));
-      }));
-      await Promise.all([...physicalLabs].map(async ([labId, courseId]) => {
-        const [sessions, schedules] = await Promise.all(['sessions', 'schedules'].map((collection) =>
-          db.collection(collection).where('labId', '==', labId).get()));
-        for (const item of schedules.docs) {
-          const data = item.data();
-          if (data.archived !== true && data.praktikumId === courseId && documentId(data.classId)) addRosterClass(data.classId, courseId);
+      const availableLabIds = new Set<string>();
+      await Promise.all([...courses].map(async (courseId) => {
+        const labsSnap = await db.collection('laboratories').where('courseId', '==', courseId).get();
+        for (const item of labsSnap.docs) {
+          if (item.data().aktif === true) availableLabIds.add(item.id);
         }
-        await Promise.all(sessions.docs.map(async (session) => {
-          const data = session.data();
-          if (!documentId(data.classId) || (data.praktikumId ?? courseId) !== courseId || (data.courseId ?? courseId) !== courseId
-            || (await readClass(data.classId))?.praktikumId !== courseId) return;
-          sessionScopes.push({ id: session.id, classId: data.classId, labId });
-          if (data.archived !== true) {
-            addRosterClass(data.classId, courseId);
-          }
-        }));
       }));
-      const rosters = await Promise.all([...rosterClasses].map(async ([classId, classCourses]) => {
-        const classroom = await readClass(classId);
-        if (!classroom || classroom.archived === true || classroom.aktif === false || !classCourses.has(classroom.praktikumId)) return [];
-        const members = await db.collection('classMembers').where('classId', '==', classId).get();
-        return members.docs.flatMap((item) => {
+      const sessionScopes: { id: string; classId: string; labId: string }[] = [];
+      const rosters = await Promise.all([...assignedClasses.values()].map(async (kelas) => {
+        const [membersSnap, sessionsSnap] = await Promise.all([
+          db.collection('classMembers').where('classId', '==', kelas.id).get(),
+          db.collection('sessions').where('classId', '==', kelas.id).get(),
+        ]);
+        for (const session of sessionsSnap.docs) {
+          const data = session.data();
+          if (data.archived === true) continue;
+          sessionScopes.push({
+            id: session.id,
+            classId: kelas.id,
+            labId: typeof data.labId === 'string' ? data.labId : '',
+          });
+        }
+        return membersSnap.docs.flatMap((item) => {
           const data = item.data();
-          return data.active === true && documentId(data.uid) && item.id === `${classId}_${data.uid}` ? [{
-            id: data.uid, peran: 'praktikan', kelasId: classId,
+          return data.active === true && documentId(data.uid) && item.id === `${kelas.id}_${data.uid}` ? [{
+            id: data.uid, peran: 'praktikan', kelasId: kelas.id,
             nama: String(data.nama ?? data.uid), nim: String(data.nim ?? '-'),
           }] : [];
         });
       }));
-      res.json({ classes: classes.flat(), legacySchedules: Object.keys(legacyScheduleLabs),
-        legacySessions: Object.keys(legacySessionLabs), legacyScheduleLabs, legacySessionLabs,
-        members: rosters.flat(), sessionScopes, labIds: [...physicalLabs.keys()].sort(),
-        schedulingLabIds: [...schedulingLabIds].sort() });
+      const sortedLabs = [...availableLabIds].sort();
+      res.json({
+        classes: [...assignedClasses.values()],
+        classIds: [...assignedClasses.keys()].sort(),
+        legacySchedules: [],
+        legacySessions: [],
+        legacyScheduleLabs: {},
+        legacySessionLabs: {},
+        members: rosters.flat(),
+        sessionScopes,
+        labIds: sortedLabs,
+        schedulingLabIds: sortedLabs,
+      });
       return;
     }
     if (!enabled) throw new HttpError('SCHEDULE_WRITES_DISABLED');

@@ -479,27 +479,23 @@ test('T-06 & T-07: transfers class membership and lab assignments without changi
       writeBatch: () => mockBatch,
       runTransaction: async (_db, work) => work({
         ...mockBatch, get: async (ref) => ({ ref, exists: () => ref.id.endsWith('_u1') && destinationExists, data: () => {
-          if (ref.path?.includes('/classes/')) return { praktikumId: 'course' };
+          if (ref.path?.includes('/classes/')) return { praktikumId: 'course', aktif: true, archived: false };
           if (ref.id.endsWith('_u1')) return { uid: 'u1', classId: ref.id.slice(0, -3), active: true };
-          if (ref.id === 'lab-a_asprak-1') return { labId: 'lab-a', uid: 'asprak-1', active: true };
+          if (ref.id === 'lab-a_asprak-1') return { classId: 'lab-a', uid: 'asprak-1', active: true };
           if (ref.id === 'legacy-id') return { classId: 'lab-a', uid: 'asprak-1', active: true };
-          if (ref.id === 'lab-a_old-uid') return { labId: 'lab-a', active: true };
+          if (ref.id === 'lab-a_old-uid') return { classId: 'lab-a', active: true };
         } }),
       }),
       arrayUnion: (...items) => items,
       arrayRemove: (...items) => items,
       query: (_collection, ...filters) => filters,
       where: (field, _operator, value) => [field, value],
-      getDocFromServer: async (ref) => ({ ref, data: () => ref.id === 'lab-a_old-uid' ? { labId: 'lab-a', active: true }
-        : ref.path.includes('/laboratories/') ? { courseId: 'course' } : undefined }),
-      getDocsFromServer: async (filters) => ({ docs: filters.length === 1 && filters[0][1] === 'lab-a' ? [
-        { id: 'lab-a', data: () => ({ labId: 'lab-a', praktikumId: 'course' }) },
-      ] : [
-        { ref: { id: 'lab-a_asprak-1' }, data: () => ({ labId: 'lab-a', uid: 'asprak-1', active: true }) },
+      getDocsFromServer: async (filters) => ({ docs: [
+        { ref: { id: 'lab-a_asprak-1' }, data: () => ({ classId: 'lab-a', uid: 'asprak-1', active: true }) },
         { ref: { id: 'legacy-id' }, data: () => ({ classId: 'lab-a', uid: 'asprak-1', active: true }) },
-        { ref: { id: 'another-lab' }, data: () => ({ labId: 'lab-c', classId: 'lab-a', uid: 'asprak-1', active: true }) },
-        { ref: { id: 'another-uid' }, data: () => ({ labId: 'lab-a', uid: 'other', active: true }) },
-        { ref: { id: 'inactive' }, data: () => ({ labId: 'lab-a', uid: 'asprak-1', active: false }) },
+        { ref: { id: 'another-class' }, data: () => ({ classId: 'lab-c', uid: 'asprak-1', active: true }) },
+        { ref: { id: 'another-uid' }, data: () => ({ classId: 'lab-a', uid: 'other', active: true }) },
+        { ref: { id: 'inactive' }, data: () => ({ classId: 'lab-a', uid: 'asprak-1', active: false }) },
       ].filter((item) => filters.every(([field, value]) => item.data()[field] === value)) }),
     },
   });
@@ -539,29 +535,30 @@ test('T-06 & T-07: transfers class membership and lab assignments without changi
   assert.equal(operations[1].data.active, true);
   assert.equal('createdAt' in operations[1].data, false);
 
-  // Transfer Asprak Lab A -> Lab B
+  // Transfer Asprak Class A -> Class B
   operations.length = 0;
   await labAssignmentService.transferAsprak(actorAslab, 'lab-a', 'lab-b', {
-    uid: 'asprak-1', nip: '999', nama: 'Rina', courseId: 'source-course',
-  }, { targetCourseId: 'target-course' });
+    uid: 'asprak-1', nip: '999', nama: 'Rina', courseId: 'course',
+  }, { targetCourseId: 'course' });
   assert.equal(operations.length, 5);
   assert.deepEqual(operations.slice(0, 2).map(({ ref, data }) => [ref.id, data.active]), [
     ['lab-a_asprak-1', false], ['legacy-id', false],
   ]);
   assert.equal(operations[2].type, 'set');
   assert.equal(operations[2].data.active, true);
-  assert.equal(operations[2].data.courseId, 'target-course');
+  assert.equal(operations[2].data.classId, 'lab-b');
+  assert.equal(operations[2].data.courseId, 'course');
   assert.equal(operations[3].type, 'update');
   assert.equal(operations[4].type, 'update');
 
   operations.length = 0;
-  await labAssignmentService.unassignAsprakFromLab(actorAslab, 'lab-a', 'asprak-1');
+  await labAssignmentService.unassignAsprakFromClass(actorAslab, 'lab-a', 'asprak-1');
   assert.deepEqual(operations.map(({ ref }) => ref.id), ['lab-a_asprak-1', 'legacy-id', 'lab-a']);
   assert.ok(operations.slice(0, 2).every(({ data }) => data.active === false));
   assert.deepEqual(operations[2].data.asprakUids, ['asprak-1']);
 
   operations.length = 0;
-  await labAssignmentService.unassignAsprakFromLab(actorAslab, 'lab-a', 'old-uid');
+  await labAssignmentService.unassignAsprakFromClass(actorAslab, 'lab-a', 'old-uid');
   assert.deepEqual(operations.map(({ ref }) => ref.id), ['lab-a_old-uid', 'lab-a']);
 });
 
@@ -638,14 +635,18 @@ test('transfer modal reloads on reopen and ignores a slow response from the prev
     '@/components/ui/InfoBanner': { InfoBanner: 'banner' },
     '@/constants/theme': { Colors: {}, FontFamily: {}, FontSize: {}, Radius: {}, Shadow: {}, Spacing: {} },
     '@/services/aslab/labAssignmentService': {
-      fetchActiveClasses: async () => [],
-      fetchLabAspraks: (lab) => new Promise((resolve) => pending.push({ lab, resolve })),
+      fetchActiveClasses: async () => [
+        { id: 'a', nama: 'Kelas A', courseId: 'course' },
+        { id: 'b', nama: 'Kelas B', courseId: 'course' },
+      ],
+      fetchClassMembers: async () => [],
+      fetchClassAspraks: (classId) => new Promise((resolve) => pending.push({ classId, resolve })),
     },
   });
   const props = {
     visible: true,
     courseId: 'course',
-    laboratories: [{ id: 'a', nama: 'Lab A', aktif: true }, { id: 'b', nama: 'Lab B', aktif: true }],
+    laboratories: [],
   };
   function render() {
     hook = 0;
@@ -661,20 +662,20 @@ test('transfer modal reloads on reopen and ignores a slow response from the prev
   }
   nodes(render()).find((item) => item?.props?.label === 'Asprak').props.onPress();
   await flush();
-  const firstLab = render();
+  const firstClass = render();
   await flush();
-  assert.equal(pending[0].lab, 'a');
-  nodes(firstLab).find((item) => item?.type === 'touch' && nodes(item).includes('Lab B')).props.onPress();
+  assert.equal(pending[0].classId, 'a');
+  nodes(firstClass).find((item) => item?.type === 'touch' && nodes(item).includes('Kelas B')).props.onPress();
   render();
   await flush();
-  assert.equal(pending[1].lab, 'b');
+  assert.equal(pending[1].classId, 'b');
   pending[1].resolve([{ uid: 'b', nama: 'Asprak B', nip: '2' }]);
   await flush();
-  pending[0].resolve([{ uid: 'a', nama: 'Respons lab lama', nip: '1' }]);
+  pending[0].resolve([{ uid: 'a', nama: 'Respons kelas lama', nip: '1' }]);
   await flush();
   const current = nodes(render());
   assert.ok(current.includes('Asprak B'));
-  assert.ok(!current.includes('Respons lab lama'));
+  assert.ok(!current.includes('Respons kelas lama'));
 
   props.visible = false;
   assert.equal(MemberTransferModal(props), null);
@@ -682,9 +683,10 @@ test('transfer modal reloads on reopen and ignores a slow response from the prev
   instance = [];
   props.visible = true;
   nodes(render()).find((item) => item?.props?.label === 'Asprak').props.onPress();
+  await flush();
   render();
   await flush();
-  assert.equal(pending[2].lab, 'a');
+  assert.equal(pending[2].classId, 'a');
   assert.ok(!nodes(render()).includes('Asprak B'));
   pending[2].resolve([]);
 });

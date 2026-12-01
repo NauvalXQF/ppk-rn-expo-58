@@ -65,19 +65,17 @@ service cloud.firestore {
       return isDocumentId(labId) && lab.courseId == courseId && lab.aktif == true;
     }
 
-    function assignedToSlot(data) {
-      let labId = data.get('labId', null);
-      return labId == null || labId == ''
-        ? assignedToLegacySlot(data)
-        : isAssignedAsprak(labId);
+    function activeClassInCourse(classId, courseId) {
+      let kelas = getAfter(/databases/$(database)/documents/classes/$(classId)).data;
+      return isDocumentId(classId)
+        && kelas.praktikumId == courseId
+        && kelas.get('archived', false) == false
+        && kelas.get('aktif', true) == true;
     }
 
-    function assignedToLegacySlot(data) {
-      let classId = data.get('classId', '');
-      let kelas = classAfter(classId);
-      return data.get('courseId', kelas.praktikumId) == kelas.praktikumId
-        && data.get('praktikumId', kelas.praktikumId) == kelas.praktikumId
-        && assignedToLegacyClass(classId);
+    function assignedToSlot(data) {
+      let classId = data.get('classId', null);
+      return isDocumentId(classId) && isAssignedAsprak(classId);
     }
 
     function validTimeRange(data) {
@@ -91,27 +89,18 @@ service cloud.firestore {
       return isAsprak() || isAslab();
     }
 
-    function isAssignedAsprak(targetId) {
-      let assignmentPath = /databases/$(database)/documents/labAssignments/$(targetId + '_' + request.auth.uid);
+    function isAssignedAsprak(classId) {
+      let assignmentPath = /databases/$(database)/documents/classAssignments/$(classId + '_' + request.auth.uid);
       let assignment = get(assignmentPath).data;
-      let lab = get(/databases/$(database)/documents/laboratories/$(targetId)).data;
+      let kelas = get(/databases/$(database)/documents/classes/$(classId)).data;
       return isAsprak()
-        && isDocumentId(targetId) && isDocumentId(lab.courseId)
-        && lab.aktif == true
+        && isDocumentId(classId) && isDocumentId(kelas.praktikumId)
+        && kelas.get('archived', false) == false
+        && kelas.get('aktif', true) == true
         && assignment.active == true
         && assignment.get('uid', request.auth.uid) == request.auth.uid
-        && assignment.get('courseId', lab.courseId) == lab.courseId
-        && (assignment.get('labId', null) == targetId || (
-          assignment.get('labId', null) == null && isDocumentId(assignment.get('classId', null))
-          && classAfter(assignment.classId).get('labId', null) == targetId
-          && classAfter(assignment.classId).praktikumId == lab.courseId
-        ));
-    }
-
-    function assignedToLegacyClass(classId) {
-      let kelas = get(/databases/$(database)/documents/classes/$(classId)).data;
-      let labId = kelas.get('labId', null);
-      return labMatchesCourse(labId, kelas.praktikumId) && isAssignedAsprak(labId);
+        && assignment.get('classId', null) == classId
+        && assignment.get('courseId', kelas.praktikumId) == kelas.praktikumId;
     }
 
     function jadwalMulaiWib(session) {
@@ -200,7 +189,7 @@ service cloud.firestore {
 
     // ==================== Data laboratorium (Sprint 3–4) ====================
     match /laboratories/{labId} {
-      allow read: if isAslab() || isPraktikan() || isAssignedAsprak(labId);
+      allow read: if isAslab() || isPraktikan() || isAsprak();
 
       allow create: if isAslab()
         && managesCourse(request.resource.data.get('courseId', null))
@@ -251,7 +240,42 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ==================== Distribusi Asprak ke Lab (Sprint 4) ====================
+    // ==================== Penugasan Asprak ke Kelas ====================
+    match /classAssignments/{assignmentId} {
+      function validClassAssignment(data) {
+        let classId = data.get('classId', null);
+        return managesCourse(data.get('courseId', null))
+          && isDocumentId(classId) && isDocumentId(data.uid)
+          && assignmentId == classId + '_' + data.uid
+          && activeClassInCourse(classId, data.courseId);
+      }
+
+      function sameClassAssignmentIdentity(before, after) {
+        return before.get('courseId', after.courseId) == after.courseId
+          && before.get('uid', after.uid) == after.uid
+          && before.get('classId', after.classId) == after.classId
+          && !after.diff(before).affectedKeys().hasAny(['createdAt']);
+      }
+
+      function revokeClassAssignment() {
+        let changes = request.resource.data.diff(resource.data).affectedKeys();
+        return isAslab() && isDocumentId(assignmentId)
+          && resource.data.active == true && request.resource.data.active == false
+          && changes.hasOnly(['active', 'updatedAt', 'updatedBy', 'transferredTo'])
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.updatedBy == request.auth.uid
+          && (!changes.hasAny(['transferredTo']) || isDocumentId(request.resource.data.transferredTo));
+      }
+
+      allow read: if isAslab()
+        || (isAsprak() && resource.data.uid == request.auth.uid);
+      allow create: if validClassAssignment(request.resource.data);
+      allow update: if revokeClassAssignment() || (validClassAssignment(request.resource.data)
+        && sameClassAssignmentIdentity(resource.data, request.resource.data));
+      allow delete: if false;
+    }
+
+    // ==================== Distribusi Asprak ke Lab (Legacy Sprint 4) ====================
     match /labAssignments/{assignmentId} {
       function validAssignment(data) {
         let labId = data.get('labId', null);
@@ -292,13 +316,13 @@ service cloud.firestore {
     }
 
     // ==================== Data praktikum (P2 & Aslab) ====================
-    // Baca: Aslab melihat semua; Asprak hanya lab yang ditugaskan; praktikan hanya kelasnya.
+    // Baca: Aslab melihat semua; Asprak hanya kelas yang ditugaskan; praktikan hanya kelasnya.
     match /classes/{classId} {
       function validClass(data) {
         return data.keys().hasAll(['nama', 'praktikumId'])
           && data.keys().hasOnly([
             'id', 'nama', 'praktikumId', 'praktikumNama', 'praktikumKode', 'labId', 'aktif',
-            'archived', 'createdBy', 'createdAt', 'updatedAt'
+            'archived', 'asprakUids', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
           ])
           && data.nama is string && data.nama.size() > 0
           && data.get('id', classId) == classId
@@ -308,7 +332,7 @@ service cloud.firestore {
             || labMatchesCourse(data.labId, data.praktikumId));
       }
 
-      allow read: if isAslab() || assignedToLegacyClass(classId) || isAnggotaKelas(classId);
+      allow read: if isAslab() || isAssignedAsprak(classId) || isAnggotaKelas(classId);
       allow create: if validClass(request.resource.data);
       allow update: if managesCourse(resource.data.get('praktikumId', null))
         && request.resource.data.praktikumId == resource.data.praktikumId
@@ -352,7 +376,7 @@ service cloud.firestore {
       }
 
       allow read: if isAslab()
-        || assignedToLegacyClass(resource.data.classId)
+        || isAssignedAsprak(resource.data.classId)
         || (isPraktikan() && resource.data.uid == request.auth.uid);
       allow create: if managesClass(request.resource.data.classId)
         && request.resource.data.keys().hasOnly(['classId', 'uid', 'nama', 'nim', 'active', 'createdAt', 'updatedAt'])
@@ -403,10 +427,8 @@ service cloud.firestore {
         );
       }
 
-      function canScheduleSessionInLab(data, kelas) {
-        let labId = data.get('labId', kelas.get('labId', null));
-        let assignment = get(/databases/$(database)/documents/labAssignments/$(labId + '_' + request.auth.uid)).data;
-        return isAslab() || (isAssignedAsprak(labId) && assignment.get('labId', null) == labId);
+      function canScheduleSessionInClass(data) {
+        return isAslab() || isAssignedAsprak(data.classId);
       }
 
       function validSessionCreate(data) {
@@ -418,7 +440,7 @@ service cloud.firestore {
           && jadwal.get('praktikumId', kelas.praktikumId) == kelas.praktikumId
           && matchesScheduleLab(data, kelas, jadwal)
           && activeLabInCourse(data.get('labId', kelas.get('labId', null)), kelas.praktikumId)
-          && canScheduleSessionInLab(data, kelas)
+          && canScheduleSessionInClass(data)
           && validSessionTime(data)
           && jadwalMulaiWib(data) >= request.time
           && data.createdAt == request.time && data.updatedAt == request.time;
@@ -469,7 +491,7 @@ service cloud.firestore {
           ])
           && (!(labChanged || timeChanged)
             || (kelas.get('archived', false) == false && kelas.get('aktif', true) == true
-              && canScheduleSessionInLab(data, kelas)
+              && canScheduleSessionInClass(data)
               && activeLabInCourse(data.get('labId', kelas.get('labId', null)), kelas.praktikumId)))
           && (!labChanged || !('scheduleId' in data)
             || matchesScheduleLab(data, kelas, getAfter(/databases/$(database)/documents/schedules/$(data.scheduleId)).data))
@@ -554,7 +576,7 @@ service cloud.firestore {
         && (
           resource.data.uid == request.auth.uid
           || managesClass(resource.data.classId)
-          || assignedToLeave(resource.data)
+          || isAssignedAsprak(resource.data.classId)
         );
 
       allow create: if isPraktikan()
@@ -634,7 +656,7 @@ service cloud.firestore {
 
       allow read: if isAslab()
         || (isPraktikan() && resource.data.uid == request.auth.uid)
-        || (isAsprak() && assignedToSlot(sesi(resource.data.sessionId)));
+        || (isAsprak() && isAssignedAsprak(resource.data.get('classId', sesi(resource.data.sessionId).classId)));
 
       allow create: if false;
 
@@ -662,8 +684,8 @@ service cloud.firestore {
 
     // ==================== Log audit notifikasi (Sprint 3 · SRS-06) ====================
     match /notifications/{notificationId} {
-      allow read: if isAslab() || (isAsprak() && isDocumentId(resource.data.get('labId', null))
-        && isAssignedAsprak(resource.data.labId));
+      allow read: if isAslab() || (isAsprak() && isDocumentId(resource.data.get('classId', null))
+        && isAssignedAsprak(resource.data.classId));
       allow create, update, delete: if false;
     }
   }

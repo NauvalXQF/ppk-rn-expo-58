@@ -182,7 +182,8 @@ const styles = StyleSheet.create({
   heading: {
     alignSelf: 'flex-start', maxWidth: '100%', backgroundColor: Colors.glassStrong,
     borderRadius: Radius.lg, paddingHorizontal: Spacing.md, paddingVertical: Spacing.sm + 2,
-    borderColor: Colors.glassBorder, borderWidth: 1, ...Shadow.card,
+    borderColor: Colors.glassBorder, borderWidth: 1,
+    ...(Platform?.OS === 'android' ? {} : Shadow.card),
   },
   title: { fontSize: FontSize.lg, fontFamily: FontFamily.medium, color: Colors.text },
   detail: { fontSize: FontSize.xs, fontFamily: FontFamily.regular, color: Colors.textMuted, flexShrink: 1 },

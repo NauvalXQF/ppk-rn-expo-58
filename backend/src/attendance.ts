@@ -28,20 +28,19 @@ export async function resolveSessionReferences(tx: Transaction, db: Firestore, s
   return { classId, classroom, courseId, labId, lab };
 }
 
-export async function requireLabStaff(
-  tx: Transaction, db: Firestore, actor: AuthenticatedUser, labId: string, lab: DocumentData,
+export async function requireClassStaff(
+  tx: Transaction, db: Firestore, actor: AuthenticatedUser, classId: string, classroom: DocumentData,
 ) {
   if (actor.role === 'aslab') return;
-  if (actor.role !== 'asprak' || lab.aktif !== true) throw new HttpError('FORBIDDEN');
-  const assignment = (await tx.get(db.doc(`labAssignments/${labId}_${actor.uid}`))).data();
-  if (!assignment || assignment.active !== true || (assignment.uid !== undefined && assignment.uid !== actor.uid)
-    || (assignment.courseId !== undefined && assignment.courseId !== lab.courseId)) throw new HttpError('FORBIDDEN');
-  if (assignment.labId === labId) return;
-  if (assignment.labId == null && isDocumentId(assignment.classId)) {
-    const classroom = (await tx.get(db.doc(`classes/${assignment.classId}`))).data();
-    if (classroom?.labId === labId && classroom.praktikumId === lab.courseId) return;
+  if (actor.role !== 'asprak' || classroom.archived === true || classroom.aktif === false) {
+    throw new HttpError('FORBIDDEN');
   }
-  throw new HttpError('FORBIDDEN');
+  const assignment = (await tx.get(db.doc(`classAssignments/${classId}_${actor.uid}`))).data();
+  if (!assignment || assignment.active !== true || assignment.classId !== classId
+    || (assignment.uid !== undefined && assignment.uid !== actor.uid)
+    || (assignment.courseId !== undefined && assignment.courseId !== classroom.praktikumId)) {
+    throw new HttpError('FORBIDDEN');
+  }
 }
 
 function coordinate(value: unknown, limit: number): value is number {
@@ -169,7 +168,7 @@ export function registerAttendance(api: Router, identity: FirebaseIdentityAdapte
           status: excused ? 'waived' : 'unpaid', latestOrderId: null, paidAt: null,
           createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
         });
-        if (!excused) enqueuePaymentEvent(tx, db, 'fine_created', actor.uid, fineId, undefined, labId);
+        if (!excused) enqueuePaymentEvent(tx, db, 'fine_created', actor.uid, fineId, undefined, labId, classId);
       }
       return { ...fields, id: `pres-${sessionId}-${actor.uid}`, sesiId: sessionId, praktikanId: actor.uid };
     });

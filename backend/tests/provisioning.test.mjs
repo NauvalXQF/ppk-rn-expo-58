@@ -109,6 +109,7 @@ test('scope validation distinguishes scoped state and treats foreign resources a
   assert.equal(await validate(), 'CLASS_INVALID');
   docs.set('classes/class', { praktikumId: 'course', aktif: true });
   assert.equal(await validate(), undefined);
+  assert.equal(await store.validateScope('course', undefined, 'class'), undefined);
 });
 
 test('existing accounts preserve their original UID, identity and disabled state', async () => {

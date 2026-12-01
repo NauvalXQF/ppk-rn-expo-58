@@ -460,7 +460,7 @@ test('Firestore Rules keep devices backend-readable only and scope notification 
   assert.match(rulesText, /match \/devices\/\{token\}\s*\{\s*allow read: if false/);
   assert.match(rulesText, /match \/laboratories\/\{labId\}/);
   const audit = rulesText.slice(rulesText.indexOf('match /notifications/'));
-  assert.match(audit, /isAssignedAsprak\(resource\.data\.labId\)/);
+  assert.match(audit, /isAssignedAsprak\(resource\.data\.classId\)/);
   assert.match(audit, /allow create, update, delete: if false/);
   assert.doesNotMatch(rulesText, /bypass_qr/);
 });

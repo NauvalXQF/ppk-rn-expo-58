@@ -439,45 +439,40 @@ test('T-23: approved leave produces excused absence (izin), keeps jumlahHadir ex
   assert.equal(rekapDetail.barisIzin[0].uid, praktikanA.id);
 });
 
-test('T-14, T-16, T-07: asprak is strictly scoped to active labAssignments and blocked from class/member management', async (t) => {
+test('T-14, T-16, T-07: asprak is strictly scoped to active classAssignments and blocked from class/member management', async () => {
   const { docs, load, emitKey, activeListenerKeys } = setupFirestoreHarness({
-    'classes/lab-ppk-a': { nama: 'Lab PPK A', archived: false, praktikumId: 'praktikum-ppk', labId: 'lab-ppk-a' },
-    'classes/lab-ppk-b': { nama: 'Lab PPK B', archived: false },
-    'schedules/jadwal-a': { classId: 'lab-ppk-a', archived: false },
-    'schedules/jadwal-b': { classId: 'lab-ppk-b', archived: false },
+    'classes/lab-ppk-a': { nama: 'Lab PPK A', archived: false, aktif: true, praktikumId: 'praktikum-ppk', labId: 'lab-ppk-a' },
+    'classes/lab-ppk-b': { nama: 'Lab PPK B', archived: false, aktif: true, praktikumId: 'praktikum-ppk' },
+    'schedules/jadwal-a': { classId: 'lab-ppk-a', labId: 'lab-ppk-a', praktikumId: 'praktikum-ppk', archived: false },
+    'schedules/jadwal-b': { classId: 'lab-ppk-b', labId: 'lab-ppk-b', praktikumId: 'praktikum-ppk', archived: false },
     'laboratories/lab-ppk-a': {
       courseId: 'praktikum-ppk',
       aktif: true,
       gracePeriodMinutes: 10,
       lateFineAmount: 15000,
     },
-    [`labAssignments/lab-ppk-a_${asprakA.id}`]: {
-      labId: 'lab-ppk-a',
+    [`classAssignments/lab-ppk-a_${asprakA.id}`]: {
+      classId: 'lab-ppk-a',
+      courseId: 'praktikum-ppk',
       uid: asprakA.id,
       active: true,
     },
-    [`labAssignments/lab-ppk-b_${asprakA.id}`]: {
-      labId: 'lab-ppk-b',
+    [`classAssignments/lab-ppk-b_${asprakA.id}`]: {
+      classId: 'lab-ppk-b',
+      courseId: 'praktikum-ppk',
       uid: asprakA.id,
       active: false,
     },
     'users/uid-praktikan-a': { uid: praktikanA.id, role: 'praktikan' },
   });
 
-  let catalogMembers = [];
-  const archivedScope = { id: 'closed-before', classId: 'independent-class', labId: 'lab-ppk-a' };
-  const practicum = load('services/practicumService', { '@/services/scheduleApi': { async postSchedule() {
-    const schedulingLabIds = [...docs.entries()].filter(([path, data]) => path.startsWith('labAssignments/') && data.active && data.labId)
-      .map(([, data]) => data.labId);
-    return { labIds: schedulingLabIds, schedulingLabIds, classes: [], legacySchedules: [], legacySessions: [],
-      legacyScheduleLabs: {}, legacySessionLabs: {}, members: catalogMembers, sessionScopes: [archivedScope] };
-  } } });
+  const practicum = load('services/practicumService');
   const selectors = load('store/selectors');
   const { appReducer } = load('store/app-context');
-  const offline = { currentUser: asprakA, sesi: [], jadwal: [] };
-  const own = { id: 'slot-independent', kelasId: 'kelas-independent', labId: 'lab-ppk-a', topik: 'PPK', ruang: 'Lab A' };
+  const offline = { currentUser: { ...asprakA, assignedClassIds: ['lab-ppk-a'] }, sesi: [], jadwal: [] };
+  const own = { id: 'slot-independent', kelasId: 'lab-ppk-a', labId: 'lab-any', topik: 'PPK', ruang: 'Lab A' };
   assert.equal(appReducer(offline, { type: 'TAMBAH_SESI', sesi: own }).sesi.length, 1);
-  assert.equal(appReducer(offline, { type: 'TAMBAH_SESI', sesi: { ...own, labId: 'lab-ppk-b' } }), offline);
+  assert.equal(appReducer(offline, { type: 'TAMBAH_SESI', sesi: { ...own, kelasId: 'lab-ppk-b' } }), offline);
   const {
     createInMemoryPermissionRepository,
     subscribeAsistenLeaves,
@@ -534,72 +529,67 @@ test('T-14, T-16, T-07: asprak is strictly scoped to active labAssignments and b
     /tanggung jawab Anda|sesuai dengan jadwal aktif/,
   );
 
-  // 3. Realtime listener subscribes only to active assignment and reacts to transfer (T-07)
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const seenLabs = [];
-  const seenSchedulingLabs = [];
+  // 3. Realtime listener subscribes only to active classAssignments and reacts to transfer (T-07)
+  const seenClasses = [];
   const seenSessions = [];
   const seenMembers = [];
-  const seenLeaveScopes = [];
   const noop = () => {};
   const unsub = practicum.subscribePracticumRealtime(asprakA, {
     onClasses: noop,
     onMembers: (value) => seenMembers.push(value),
-    onLeaveScopes: (value) => seenLeaveScopes.push(value),
     onSchedules: noop,
     onSessions: (s) => seenSessions.push(s),
-    onAssignedLabs: (labs, schedulingLabs) => {
-      seenLabs.push(labs);
-      seenSchedulingLabs.push(schedulingLabs);
+    onAssignedClasses: (classIds) => {
+      seenClasses.push(classIds);
     },
     onError: noop,
   });
 
-  emitKey(`labAssignments:uid=${asprakA.id}`, [
-    `labAssignments/lab-ppk-a_${asprakA.id}`,
-    `labAssignments/lab-ppk-b_${asprakA.id}`,
+  emitKey(`classAssignments:uid=${asprakA.id}`, [
+    `classAssignments/lab-ppk-a_${asprakA.id}`,
+    `classAssignments/lab-ppk-b_${asprakA.id}`,
   ]);
-  await new Promise(setImmediate);
-  assert.deepEqual(seenLabs.at(-1), ['lab-ppk-a']);
-  assert.ok(activeListenerKeys().includes('sessions:labId=lab-ppk-a'));
-  assert.deepEqual(seenLeaveScopes.at(-1), [archivedScope]);
-  catalogMembers = [{ id: 'student-new', kelasId: 'independent-class', peran: 'praktikan' }];
-  t.mock.timers.tick(15_000);
-  await new Promise(setImmediate);
-  assert.deepEqual(seenMembers.at(-1), catalogMembers);
+  assert.deepEqual(seenClasses.at(-1), ['lab-ppk-a']);
+  assert.ok(activeListenerKeys().includes('sessions:classId=lab-ppk-a'));
+  assert.ok(activeListenerKeys().includes('classMembers:classId=lab-ppk-a'));
   assert.equal(
-    activeListenerKeys().includes('sessions:labId=lab-ppk-b'),
+    activeListenerKeys().includes('sessions:classId=lab-ppk-b'),
     false,
   );
 
-  // Transfer Asprak A from Lab A -> Lab B
-  docs.set(`labAssignments/lab-ppk-a_${asprakA.id}`, {
-    labId: 'lab-ppk-a',
+  // Transfer Asprak A from Class A -> Class B
+  docs.set(`classAssignments/lab-ppk-a_${asprakA.id}`, {
+    classId: 'lab-ppk-a',
+    courseId: 'praktikum-ppk',
     uid: asprakA.id,
     active: false,
   });
-  docs.set(`labAssignments/lab-ppk-b_${asprakA.id}`, {
-    labId: 'lab-ppk-b',
+  docs.set(`classAssignments/lab-ppk-b_${asprakA.id}`, {
+    classId: 'lab-ppk-b',
+    courseId: 'praktikum-ppk',
     uid: asprakA.id,
     active: true,
   });
-  emitKey(`labAssignments:uid=${asprakA.id}`, [
-    `labAssignments/lab-ppk-a_${asprakA.id}`,
-    `labAssignments/lab-ppk-b_${asprakA.id}`,
+  emitKey(`classAssignments:uid=${asprakA.id}`, [
+    `classAssignments/lab-ppk-a_${asprakA.id}`,
+    `classAssignments/lab-ppk-b_${asprakA.id}`,
   ]);
-  await new Promise(setImmediate);
-  assert.deepEqual(seenLabs.at(-1), ['lab-ppk-b']);
+  assert.deepEqual(seenClasses.at(-1), ['lab-ppk-b']);
   assert.equal(
-    activeListenerKeys().includes('sessions:labId=lab-ppk-a'),
+    activeListenerKeys().includes('sessions:classId=lab-ppk-a'),
     false,
   );
-  assert.ok(activeListenerKeys().includes('sessions:labId=lab-ppk-b'));
-  assert.deepEqual(seenSchedulingLabs.at(-1), ['lab-ppk-b']);
-  docs.set(`labAssignments/lab-ppk-b_${asprakA.id}`, { classId: 'lab-ppk-b', uid: asprakA.id, active: true });
-  emitKey(`labAssignments:uid=${asprakA.id}`, [`labAssignments/lab-ppk-b_${asprakA.id}`]);
-  await new Promise(setImmediate);
-  assert.deepEqual(seenLabs.at(-1), []);
-  assert.deepEqual(seenSchedulingLabs.at(-1), []);
+  assert.ok(activeListenerKeys().includes('sessions:classId=lab-ppk-b'));
+  // Revoke all assignments -> clears all class listeners
+  docs.set(`classAssignments/lab-ppk-b_${asprakA.id}`, {
+    classId: 'lab-ppk-b',
+    courseId: 'praktikum-ppk',
+    uid: asprakA.id,
+    active: false,
+  });
+  emitKey(`classAssignments:uid=${asprakA.id}`, [`classAssignments/lab-ppk-b_${asprakA.id}`]);
+  assert.deepEqual(seenClasses.at(-1), []);
+  assert.equal(activeListenerKeys().includes('sessions:classId=lab-ppk-b'), false);
   unsub();
 
   // 4. Selectors, leave queue, and reducer enforce Asprak isolation (T-14)
@@ -755,13 +745,13 @@ test('T-37: firestore.rules enforces 3-role RBAC, asprak scoping, deterministic 
   const rulesText = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
   assert.match(rulesText, /function isAsprak\(\)/);
   assert.match(rulesText, /function isAslab\(\)/);
-  assert.match(rulesText, /function isAssignedAsprak\((labId|targetId)\)/);
+  assert.match(rulesText, /function isAssignedAsprak\(classId\)/);
   assert.match(rulesText, /match \/sessions\/\{sessionId\}\/attendances[\s\S]*?allow create: if false/);
   assert.match(rulesText, /approvedLeaveForFine\(resource\.data\)/);
   assert.doesNotMatch(rulesText, /bypass_qr/);
   assert.match(rulesText, /requestId == request\.resource\.data\.sessionId \+ '_' \+ request\.auth\.uid/);
   assert.match(rulesText, /isAnggotaKelas\(request\.resource\.data\.classId\)/);
-  assert.match(rulesText, /match \/labAssignments\/\{assignmentId\}/);
+  assert.match(rulesText, /match \/classAssignments\/\{assignmentId\}/);
   const classRules = rulesText.slice(rulesText.indexOf('match /classes/'), rulesText.indexOf('match /classMembers/'));
   assert.match(classRules, /allow create: if validClass\(request\.resource\.data\)/);
   assert.match(classRules, /allow update: if managesCourse\(resource\.data\.get\('praktikumId', null\)\)/);

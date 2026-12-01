@@ -1,4 +1,4 @@
-import { resolvePaymentApiOrigin } from '@/services/payments/paymentData';
+import { getNgrokBypassHeaders, resolvePaymentApiOrigin } from '@/services/payments/paymentData';
 import type { Jadwal, Kelas, Praktikan } from '@/types/models';
 
 type SaveSchedule = {
@@ -8,6 +8,7 @@ type SaveSchedule = {
 type ArchiveSchedule = { action: 'archive'; id: string };
 export type ScheduleCatalog = {
   classes: (Kelas & { courseName?: string })[];
+  classIds?: string[];
   labIds: string[];
   schedulingLabIds: string[];
   legacySchedules: string[];
@@ -47,7 +48,11 @@ export async function postSchedule(uid: string, body: SaveSchedule | ArchiveSche
   try {
     response = await fetch(`${origin}/api/practicum/schedules`, {
       method: 'POST', redirect: 'error', signal: abort.signal,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...(getNgrokBypassHeaders?.(origin) ?? {}),
+      },
       body: JSON.stringify(body),
     });
     payload = await response.json().catch((error: unknown) => {

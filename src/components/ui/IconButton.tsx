@@ -1,5 +1,5 @@
 import React, { useState, type ReactNode } from 'react';
-import { Animated, Pressable, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import { Animated, Platform, Pressable, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
 import { Colors, Radius, Shadow } from '@/constants/theme';
 
 interface IconButtonProps {
@@ -39,6 +39,7 @@ export function IconButton({
         accessibilityLabel={accessibilityLabel}
         style={[
           styles.base,
+          (Platform.OS !== 'android' || tone === 'dark') && Shadow.card,
           {
             width: size,
             height: size,
@@ -62,6 +63,5 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    ...Shadow.card,
   },
 });

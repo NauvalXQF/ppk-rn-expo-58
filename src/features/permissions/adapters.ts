@@ -42,15 +42,15 @@ export function mapProfilToPermissionActor(
   }
 
   if (rawRole === 'asprak') {
-    const assignedLabIds = Array.isArray(kelasOrLabIdsOverride)
+    const assignedClassIds = Array.isArray(kelasOrLabIdsOverride)
       ? kelasOrLabIdsOverride
-      : undefined;
+      : profil.assignedClassIds;
     return {
       uid: profil.uid,
       role: 'asprak',
       displayName: profil.nama,
       nip: profil.nip,
-      ...(assignedLabIds !== undefined ? { assignedLabIds } : {}),
+      ...(assignedClassIds !== undefined ? { assignedClassIds, assignedLabIds: assignedClassIds } : {}),
     };
   }
 
@@ -82,12 +82,14 @@ export function mapPenggunaToPermissionActor(
   }
 
   if (user.peran === 'asprak') {
+    const assignedClassIds = user.assignedClassIds ?? user.assignedLabIds ?? [];
     return {
       uid: user.id,
       role: 'asprak',
       displayName: user.nama,
       nip: user.nip,
-      assignedLabIds: user.assignedLabIds ?? [],
+      assignedClassIds,
+      assignedLabIds: assignedClassIds,
     };
   }
 

@@ -42,6 +42,21 @@ export function resolvePaymentApiOrigin(value: string, allowLocalHttp: boolean):
   }
 }
 
+const NGROK_HOST_SUFFIXES = ['.ngrok-free.app', '.ngrok-free.dev', '.ngrok.io'] as const;
+
+export function isNgrokOrigin(origin: string): boolean {
+  try {
+    const hostname = new URL(origin).hostname.toLowerCase();
+    return NGROK_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix) && hostname.length > suffix.length);
+  } catch {
+    return false;
+  }
+}
+
+export function getNgrokBypassHeaders(origin: string): Record<string, string> {
+  return isNgrokOrigin(origin) ? { 'ngrok-skip-browser-warning': 'true' } : {};
+}
+
 export function toIso(value: unknown): string {
   if (typeof value === 'string') return value;
   if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') {

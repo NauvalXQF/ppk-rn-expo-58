@@ -34,6 +34,7 @@ export type ProfilPengguna = {
   nip?: string;
   kelasId?: string;
   managedCourseIds?: string[];
+  assignedClassIds?: string[];
   assignedLabIds?: string[];
 };
 
@@ -58,6 +59,7 @@ function normalisasiProfil(uid: string, data: DocumentData, user: User): ProfilP
     nip: typeof data.nip === 'string' ? data.nip : undefined,
     kelasId: typeof data.kelasId === 'string' ? data.kelasId : undefined,
     managedCourseIds: Array.isArray(data.managedCourseIds) ? data.managedCourseIds : undefined,
+    assignedClassIds: Array.isArray(data.assignedClassIds) ? data.assignedClassIds : undefined,
     assignedLabIds: Array.isArray(data.assignedLabIds) ? data.assignedLabIds : undefined,
   };
 }
@@ -249,6 +251,7 @@ export function kePenggunaAplikasi(profil: ProfilPengguna): Pengguna {
       nama: profil.nama,
       nip: profil.nip ?? '-',
       email: profil.email,
+      assignedClassIds: profil.assignedClassIds,
       assignedLabIds: profil.assignedLabIds,
     };
   }

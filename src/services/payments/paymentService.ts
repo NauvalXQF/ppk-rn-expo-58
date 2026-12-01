@@ -3,7 +3,7 @@ import {
 } from 'firebase/firestore';
 import { getFirebaseAuth, getFirebaseDb } from '@/config/firebase';
 import type { PaymentFine, PaymentTransaction, SnapCreateResponse } from '@/types/payment';
-import { isPaymentId, isSandboxCheckout, resolvePaymentApiOrigin, toIso } from '@/services/payments/paymentData';
+import { getNgrokBypassHeaders, isPaymentId, isSandboxCheckout, resolvePaymentApiOrigin, toIso } from '@/services/payments/paymentData';
 
 type OwnerRecord = { uid: string; createdAt: string };
 type ErrorHandler = (error: Error) => void;
@@ -102,7 +102,11 @@ async function post(uid: string, path: string, fineId: string): Promise<unknown>
   try {
     const response = await fetch(origin + path, {
       method: 'POST', signal: abort.signal, redirect: 'error',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: 'Bearer ' + token,
+        'Content-Type': 'application/json',
+        ...(getNgrokBypassHeaders?.(origin) ?? {}),
+      },
       body: JSON.stringify({ fineId }),
     });
     currentOwner(uid);

@@ -18,13 +18,28 @@ test('Praktikan has five bottom tabs including a working Denda button, while oth
   let role = 'praktikan';
   const Tabs = { Screen: 'Tabs.Screen' };
   const { default: TabsLayout } = loadComponent('src/app/(tabs)/_layout.tsx', {
-    react: {},
+    react: {
+      useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+      useRef: (initial) => ({ current: initial }),
+      useEffect: () => {},
+    },
     'react-native': {
-      Platform: { OS: 'web' }, StyleSheet: { create: (styles) => styles },
+      Animated: {
+        Value: function Value(v) { this.v = v; this.setValue = () => {}; },
+        View: 'Animated.View',
+        spring: () => ({ start: () => {} }),
+        timing: () => ({ start: () => {} }),
+        parallel: () => ({ start: () => {} }),
+        sequence: () => ({ start: () => {} }),
+      },
+      Platform: { OS: 'web' },
+      StyleSheet: { create: (styles) => styles, absoluteFill: {}, absoluteFillObject: {} },
       Pressable: 'Pressable', Text: 'Text', View: 'View',
     },
     'expo-router': { Tabs },
     'expo-blur': {},
+    'expo-glass-effect': { GlassView: 'GlassView', isLiquidGlassAvailable: () => false },
+    'expo-linear-gradient': { LinearGradient: 'LinearGradient' },
     'expo-haptics': {},
     'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) },
     '@/components/ui/AppIcon': { AppIcon: 'AppIcon' },
@@ -45,7 +60,8 @@ test('Praktikan has five bottom tabs including a working Denda button, while oth
       emitter: { emit: () => ({ defaultPrevented: false }) },
       navigateToTab: (key) => navigated.push(key),
     });
-    const pill = bar.type(bar.props).props.children;
+    const halo = bar.type(bar.props).props.children;
+    const pill = halo.props.children;
     return { buttons: pill.props.children[1], navigated, screenNames: routes.map(({ name }) => name) };
   }
 

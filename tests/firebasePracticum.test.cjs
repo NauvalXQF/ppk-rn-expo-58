@@ -386,32 +386,32 @@ test('schedule and session CRUD persist and map labId and geofence snapshot meta
     id: createdSession.id, labId: 'lab-jar' }), /sesuai dengan jadwal/);
 });
 
-test('an Asprak creates a session for a different class ID only in the assigned active lab', async () => {
-  const actor = { id: 'asprak', peran: 'asprak', assignedLabIds: ['lab-new'] };
+test('an Asprak creates a session for an assigned class in any active lab of the same course', async () => {
+  const actor = { id: 'asprak', peran: 'asprak', assignedClassIds: ['kelas-a'] };
   const { docs, service } = setup({
-    'classes/kelas-a': { praktikumId: 'course-a', labId: 'old-lab' },
+    'classes/kelas-a': { praktikumId: 'course-a', labId: 'old-lab', aktif: true, archived: false },
     'schedules/jadwal-a': { classId: 'kelas-a', labId: 'lab-new', praktikumId: 'course-a' },
     'laboratories/lab-new': { courseId: 'course-a', aktif: true },
-    'labAssignments/lab-new_asprak': { active: true, uid: actor.id, labId: 'lab-new', courseId: 'course-a' },
+    'classAssignments/kelas-a_asprak': { active: true, uid: actor.id, classId: 'kelas-a', courseId: 'course-a' },
   });
   const input = { ...inputSesi, scheduleId: undefined, labId: 'lab-new' };
   const saved = await service.saveSessionToFirestore(actor, input);
   assert.equal(saved.labId, 'lab-new');
   assert.equal(saved.kelasId, 'kelas-a');
   assert.equal(saved.scheduleId, 'jadwal-a');
-  docs.get('labAssignments/lab-new_asprak').active = false;
+  docs.get('classAssignments/kelas-a_asprak').active = false;
   await assert.rejects(() => service.saveSessionToFirestore(actor, input), /di luar penugasan/);
   docs.get('laboratories/lab-new').aktif = false;
   await assert.rejects(() => service.saveSessionToFirestore(asisten, input), /laboratorium aktif/);
 });
 
 test('a legacy schedule selected by ID resolves its verified class lab without treating the class ID as a lab ID', async () => {
-  const actor = { id: 'asprak', peran: 'asprak', assignedLabIds: ['physical-lab'] };
+  const actor = { id: 'asprak', peran: 'asprak', assignedClassIds: ['kelas-a'] };
   const { docs, service } = setup({
-    'classes/kelas-a': { praktikumId: 'course-a', labId: 'physical-lab' },
+    'classes/kelas-a': { praktikumId: 'course-a', labId: 'physical-lab', aktif: true, archived: false },
     'schedules/jadwal-a': { classId: 'kelas-a', praktikumId: 'course-a' },
     'laboratories/physical-lab': { courseId: 'course-a', aktif: true },
-    'labAssignments/physical-lab_asprak': { active: true, uid: actor.id, labId: 'physical-lab' },
+    'classAssignments/kelas-a_asprak': { active: true, uid: actor.id, classId: 'kelas-a', courseId: 'course-a' },
   });
   const saved = await service.saveSessionToFirestore(actor, { ...inputSesi, labId: 'physical-lab' });
   assert.equal(saved.labId, 'physical-lab');

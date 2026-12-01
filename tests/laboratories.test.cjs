@@ -990,7 +990,7 @@ test('Kelola Lab lists legacy labs in Semua and filters only exact courses', () 
       },
       useEffect: (effect) => { loadCatalog ??= effect; },
     },
-    'react-native': { StyleSheet: { create: (styles) => styles }, View: 'view', Text: 'text', TouchableOpacity: 'touch' },
+    'react-native': { StyleSheet: { create: (styles) => styles }, ScrollView: 'scroll', View: 'view', Text: 'text', TouchableOpacity: 'touch' },
     'expo-router': { Redirect: 'redirect' },
     'firebase/firestore': {
       collection: () => ({}),
@@ -1015,7 +1015,6 @@ test('Kelola Lab lists legacy labs in Semua and filters only exact courses', () 
     '@/features/aslab/ManageAsprakModal': { ManageAsprakModal: 'assignment' },
     '@/features/aslab/MemberTransferModal': { MemberTransferModal: 'transfer' },
     '@/features/maps/LabManagementModal': { LabManagementModal: 'editor' },
-    '@/features/practicum/PracticumCrudSection': { PracticumCrudSection: 'practicum' },
     '@/features/maps/useMapsData': { useLaboratoryData: () => ({ snapshot: { laboratories: activeLabs, fromCache: false } }) },
     '@/features/notifications/NotificationBell': { NotificationBell: 'bell' },
     '@/services/maps/laboratories': laboratories,

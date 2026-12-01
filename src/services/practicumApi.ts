@@ -1,4 +1,4 @@
-import { resolvePaymentApiOrigin } from '@/services/payments/paymentData';
+import { getNgrokBypassHeaders, resolvePaymentApiOrigin } from '@/services/payments/paymentData';
 
 export async function requestPracticumApi<T>(uid: string, path: string, body?: object, signal?: AbortSignal): Promise<T> {
   const base = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
@@ -18,7 +18,11 @@ export async function requestPracticumApi<T>(uid: string, path: string, body?: o
   try {
     const response = await fetch(`${origin}/api/practicum/${path}`, {
       method: body ? 'POST' : 'GET', redirect: 'error', signal: timeout.signal,
-      headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...getNgrokBypassHeaders(origin),
+      },
       body: body ? JSON.stringify(body) : undefined,
     });
     const payload = await response.json().catch(() => null) as T | { error?: { message?: string; code?: string } } | null;

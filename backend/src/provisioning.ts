@@ -14,7 +14,7 @@ type Result = { rowId: string; outcome: 'created' | 'existing' | 'conflict' | 'e
 type ScopeError = 'COURSE_NOT_FOUND' | 'COURSE_INACTIVE'
   | 'LAB_UNAVAILABLE' | 'LAB_INACTIVE' | 'CLASS_UNAVAILABLE' | 'CLASS_INVALID';
 interface ProvisioningStore {
-  validateScope(courseId: string, labId: string, classId?: string): Promise<ScopeError | undefined>;
+  validateScope(courseId: string, labId?: string, classId?: string): Promise<ScopeError | undefined>;
   findAccount(email: string): Promise<Account | undefined>;
   readProfile(uid: string): Promise<Partial<Profile> | undefined>;
   identityInUse(row: Row, uid?: string): Promise<boolean>;
@@ -95,12 +95,14 @@ async function provisionRow(row: Row, store: ProvisioningStore, allowCreate: boo
 export async function provisionUsers(actor: AuthenticatedUser, input: unknown, store: ProvisioningStore, allowCreate = false) {
   const { courseId, labId, classId, users } = object(input);
   if (actor.role !== 'aslab') throw new HttpError('FORBIDDEN');
-  if (!docId(courseId) || !docId(labId) || !Array.isArray(users) || !users.length || users.length > 100) {
+  const validLabId = labId === undefined ? undefined : docId(labId) ? labId : null;
+  const validClassId = classId === undefined ? undefined : docId(classId) ? classId : null;
+  if (!docId(courseId) || validLabId === null || validClassId === null
+    || (!validLabId && !validClassId) || !Array.isArray(users) || !users.length || users.length > 100) {
     throw new HttpError('INVALID_INPUT');
   }
-  if (classId !== undefined && !docId(classId)) throw new HttpError('INVALID_INPUT');
-  const memberClassId = classId ?? (users.some((user) => object(user).role === 'praktikan') ? labId : undefined);
-  const scopeError = await store.validateScope(courseId, labId, memberClassId);
+  const memberClassId = validClassId ?? (users.some((user) => object(user).role === 'praktikan') ? validLabId : undefined);
+  const scopeError = await store.validateScope(courseId, validLabId, memberClassId);
   if (scopeError) throw new HttpError(scopeError);
   const rowIds = users.map((user) => object(user).rowId);
   if (rowIds.some((id) => typeof id !== 'string' || !id.trim() || id.length > 80) || new Set(rowIds).size !== users.length) {
@@ -141,9 +143,11 @@ export function firebaseProvisioningStore(auth: Auth, db: Firestore): Provisioni
       const course = await db.doc('courses/' + courseId).get();
       if (!course.exists) return 'COURSE_NOT_FOUND';
       if (course.get('aktif') !== true) return 'COURSE_INACTIVE';
-      const lab = await db.doc('laboratories/' + labId).get();
-      if (!lab.exists || lab.get('courseId') !== courseId) return 'LAB_UNAVAILABLE';
-      if (lab.get('aktif') !== true) return 'LAB_INACTIVE';
+      if (labId !== undefined) {
+        const lab = await db.doc('laboratories/' + labId).get();
+        if (!lab.exists || lab.get('courseId') !== courseId) return 'LAB_UNAVAILABLE';
+        if (lab.get('aktif') !== true) return 'LAB_INACTIVE';
+      }
       if (classId === undefined) return;
       const kelas = await db.doc('classes/' + classId).get();
       if (!kelas.exists || kelas.get('praktikumId') !== courseId) return 'CLASS_UNAVAILABLE';

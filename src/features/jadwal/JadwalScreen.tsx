@@ -129,6 +129,8 @@ export function JadwalScreen() {
         </View>
       ) : null}
 
+      {isAsisten ? <PracticumCrudSection /> : null}
+
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -150,10 +152,6 @@ export function JadwalScreen() {
           <ActivityIndicator size="small" color={Colors.primary} />
           <Text style={styles.loadingText}>Memproses sinkronisasi data...</Text>
         </View>
-      ) : null}
-
-      {user?.peran === 'asprak' || user?.peran === 'asisten' ? (
-        <PracticumCrudSection />
       ) : null}
 
       {filteredSesi.length === 0 ? (
@@ -276,7 +274,7 @@ const styles = StyleSheet.create({
   },
   screenTitle: {
     fontSize: FontSize.xl,
-    fontFamily: FontFamily.medium,
+    fontFamily: FontFamily.semibold,
     color: Colors.text,
   },
   headerActions: {

@@ -49,7 +49,7 @@ export function PraktikanFinesScreen({ uid, initialTab }: { uid: string; initial
   return (
     <ScreenContainer>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <AppText variant="display">Denda</AppText>
+        <AppText variant="title" weight="semibold">Denda</AppText>
         <NotificationBell />
       </View>
       <View style={{ flexDirection: 'row', gap: Spacing.sm, flexWrap: 'wrap' }}>

@@ -47,7 +47,7 @@ export function AppCard({
 
   const content = (
     <>
-      {isGlass && Platform.OS !== 'web' ? (
+      {isGlass && Platform.OS === 'ios' ? (
         <BlurView
           intensity={28}
           tint="light"
@@ -85,7 +85,7 @@ const styles = StyleSheet.create({
     padding: Spacing.md,
     gap: Spacing.sm,
     overflow: 'hidden',
-    ...Shadow.card,
+    ...(Platform.OS === 'android' ? {} : Shadow.card),
   },
   solidCard: {
     backgroundColor: Colors.surface,

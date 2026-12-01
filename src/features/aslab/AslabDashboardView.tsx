@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   StyleSheet,
   Text,
-  TouchableOpacity,
   View,
 } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
@@ -315,39 +314,38 @@ export function AslabDashboardView({
             {activeAndUpcomingSessions.map((sesi) => {
               const isOngoing = sesi.status === 'dibuka';
               return (
-                <TouchableOpacity
+                <AppCard
                   key={sesi.id}
-                  activeOpacity={0.75}
+                  variant="glass"
                   onPress={() => router.push(`/sesi/${sesi.id}` as Href)}
+                  style={styles.labStatusCard}
                 >
-                  <AppCard variant="glass" style={styles.labStatusCard}>
-                    <View style={styles.labStatusHeader}>
-                      <View style={styles.labNameCol}>
-                        <Text style={styles.labStatusName} numberOfLines={1}>
-                          {sesi.topik}
-                        </Text>
-                        <Text style={styles.labStatusGedung}>
-                          {sesi.tanggal} · {sesi.jamMulai}–{sesi.jamSelesai} · {sesi.ruang}
-                        </Text>
-                      </View>
-                      <View
+                  <View style={styles.labStatusHeader}>
+                    <View style={styles.labNameCol}>
+                      <Text style={styles.labStatusName} numberOfLines={1}>
+                        {sesi.topik}
+                      </Text>
+                      <Text style={styles.labStatusGedung}>
+                        {sesi.tanggal} · {sesi.jamMulai}–{sesi.jamSelesai} · {sesi.ruang}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.statusPill,
+                        isOngoing ? styles.statusPillSuccess : styles.statusPillWarning,
+                      ]}
+                    >
+                      <Text
                         style={[
-                          styles.statusPill,
-                          isOngoing ? styles.statusPillSuccess : styles.statusPillWarning,
+                          styles.statusPillText,
+                          isOngoing ? styles.statusTextSuccess : styles.statusTextWarning,
                         ]}
                       >
-                        <Text
-                          style={[
-                            styles.statusPillText,
-                            isOngoing ? styles.statusTextSuccess : styles.statusTextWarning,
-                          ]}
-                        >
-                          {isOngoing ? 'Dibuka' : 'Dijadwalkan'}
-                        </Text>
-                      </View>
+                        {isOngoing ? 'Dibuka' : 'Dijadwalkan'}
+                      </Text>
                     </View>
-                  </AppCard>
-                </TouchableOpacity>
+                  </View>
+                </AppCard>
               );
             })}
           </View>

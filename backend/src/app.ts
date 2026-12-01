@@ -26,13 +26,18 @@ export function createApp(configureApi?: (router: Router) => void, allowedOrigin
     res.set('Access-Control-Allow-Origin', origin);
     if (req.method !== 'OPTIONS') { next(); return; }
     const method = req.get('Access-Control-Request-Method');
-    const headers = req.get('Access-Control-Request-Headers')?.toLowerCase().split(',').map((header) => header.trim()) ?? [];
-    if ((method !== 'GET' && method !== 'POST') || headers.some((header) => header !== 'authorization' && header !== 'content-type')) {
+    const headers = req.get('Access-Control-Request-Headers')
+      ?.toLowerCase()
+      .split(',')
+      .map((header) => header.trim())
+      .filter(Boolean) ?? [];
+    const allowedHeaders = new Set(['authorization', 'content-type', 'ngrok-skip-browser-warning']);
+    if ((method !== 'GET' && method !== 'POST') || headers.some((header) => !allowedHeaders.has(header))) {
       next(new HttpError('FORBIDDEN'));
       return;
     }
     res.set('Access-Control-Allow-Methods', 'GET, POST');
-    res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type, ngrok-skip-browser-warning');
     res.sendStatus(204);
   });
   app.use(express.json({ limit: '16kb' }));

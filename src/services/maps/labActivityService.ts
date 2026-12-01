@@ -111,34 +111,33 @@ export function subscribeActiveClassIds(
   );
 }
 
-export function subscribeAssignedLabIds(
+export function subscribeAssignedClassIds(
   uid: string,
-  onChange: (labIds: string[] | undefined) => void,
+  onChange: (classIds: string[] | undefined) => void,
   onError: (error: Error) => void,
 ) {
-  let request = 0;
-  const unsubscribe = onSnapshot(
-    query(collection(getFirebaseDb(), 'labAssignments'), where('uid', '==', uid)),
+  return onSnapshot(
+    query(collection(getFirebaseDb(), 'classAssignments'), where('uid', '==', uid)),
     { includeMetadataChanges: true },
     (snapshot) => {
-      const current = ++request;
       if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) {
         onChange(undefined);
         return;
       }
-      if (!snapshot.docs.some((item) => item.data().active === true)) {
-        onChange([]);
-        return;
-      }
-      onChange(undefined);
-      void postSchedule(uid, { action: 'classes' }).then((catalog) => {
-        if (current === request) onChange(catalog.labIds);
-      }).catch((error) => { if (current === request) onError(error); });
+      const ids = snapshot.docs.flatMap((item) => {
+        const data = item.data();
+        const classId = documentId(data.classId);
+        return classId && data.active === true && data.uid === uid && item.id === `${classId}_${uid}`
+          ? [classId] : [];
+      });
+      onChange([...new Set(ids)].sort());
     },
     onError,
   );
-  return () => { request++; unsubscribe(); };
 }
+
+/** @deprecated Gunakan `subscribeAssignedClassIds`. */
+export const subscribeAssignedLabIds = subscribeAssignedClassIds;
 
 interface ActivitySnapshot<T> {
   items: T[];

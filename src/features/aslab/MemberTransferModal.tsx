@@ -21,13 +21,13 @@ import {
 } from '@/constants/theme';
 import type { ProfilPengguna } from '@/services/authService';
 import {
-  fetchLabAspraks,
+  fetchClassAspraks,
   fetchActiveClasses,
   fetchClassMembers,
   transferAsprak,
   transferPraktikan,
+  type ClassAssignment,
   type ClassMember,
-  type LabAssignment,
 } from '@/services/aslab/labAssignmentService';
 import type { Laboratory } from '@/types/laboratory';
 
@@ -58,17 +58,18 @@ function OpenMemberTransferModal({
   const [selectedFromId, setSelectedFromId] = useState('');
   const [selectedToId, setSelectedToId] = useState('');
   const [members, setMembers] = useState<ClassMember[]>([]);
-  const [aspraks, setAspraks] = useState<LabAssignment[]>([]);
+  const [aspraks, setAspraks] = useState<ClassAssignment[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
   const [loadedSource, setLoadedSource] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const isPraktikan = transferType === 'praktikan';
-  const scopeLabel = isPraktikan ? 'Kelas' : 'Laboratorium';
-  const choices = isPraktikan
-    ? classes.filter((kelas) => kelas.courseId === courseId).map((kelas) => ({ ...kelas, description: kelas.courseId }))
-    : laboratories.filter((lab) => lab.aktif).map((lab) => ({ ...lab, description: `${lab.kode} · ${lab.gedung}` }));
+  const scopeLabel = 'Kelas';
+  void laboratories;
+  const choices = classes
+    .filter((kelas) => !courseId || kelas.courseId === courseId)
+    .map((kelas) => ({ ...kelas, description: kelas.courseId }));
   const fromId = choices.find((item) => item.id === selectedFromId)?.id ?? choices[0]?.id ?? '';
   const targets = choices.filter((item) => item.id !== fromId);
   const target = targets.find((item) => item.id === selectedToId) ?? targets[0];
@@ -100,7 +101,7 @@ function OpenMemberTransferModal({
             setError(null);
           }
         } else {
-          const data = await fetchLabAspraks(fromId);
+          const data = await fetchClassAspraks(fromId);
           if (active) {
             setAspraks(data);
             setSelectedMemberId(data.length > 0 ? (data[0].uid || data[0].nip) : '');
@@ -138,7 +139,7 @@ function OpenMemberTransferModal({
       return;
     }
     if (!target.courseId) {
-      setError('Pilih laboratorium tujuan yang sudah tertaut ke mata kuliah.');
+      setError('Pilih kelas tujuan yang sudah tertaut ke mata kuliah.');
       return;
     }
 
@@ -155,7 +156,7 @@ function OpenMemberTransferModal({
         const targetAsprak = aspraks.find((a) => (a.uid || a.nip) === selectedMemberId);
         if (!targetAsprak) throw new Error('Asprak tidak ditemukan.');
         await transferAsprak(actor, fromId, toId, targetAsprak, { targetCourseId: target.courseId });
-        onSuccess(`Asprak ${targetAsprak.nama} berhasil dipindahkan ke laboratorium baru.`);
+        onSuccess(`Asprak ${targetAsprak.nama} berhasil dipindahkan ke kelas ${target.nama}.`);
       }
       onClose();
     } catch (err) {
@@ -207,7 +208,7 @@ function OpenMemberTransferModal({
             />
           </View>
 
-          {error || (isPraktikan && classError) ? (
+          {error || classError ? (
             <View style={styles.bannerMargin}>
               <InfoBanner tone="danger" message={error ?? classError ?? ''} />
             </View>
@@ -264,7 +265,7 @@ function OpenMemberTransferModal({
             ) : transferType === 'praktikan' && members.length === 0 ? (
               <InfoBanner tone="neutral" message="Tidak ada praktikan terdaftar di kelas ini." />
             ) : transferType === 'asprak' && aspraks.length === 0 ? (
-              <InfoBanner tone="neutral" message="Tidak ada asprak bertugas di laboratorium ini." />
+              <InfoBanner tone="neutral" message="Tidak ada asprak bertugas di kelas ini." />
             ) : (
               <View style={styles.memberList}>
                 {transferType === 'praktikan'

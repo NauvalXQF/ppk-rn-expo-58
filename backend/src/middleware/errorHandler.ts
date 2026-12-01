@@ -8,6 +8,7 @@ const errors = {
   LEAVE_ALREADY_DECIDED: { status: 409, message: 'Pengajuan telah diputuskan sebelumnya.' },
   SCHEDULE_CONFLICT: { status: 409, message: 'Jadwal bentrok. Laboratorium sudah digunakan pada sebagian atau seluruh slot tersebut.' },
   SCHEDULE_CLASS_CONFLICT: { status: 409, message: 'Jadwal bentrok. Kelas sudah memiliki jadwal pada sebagian atau seluruh slot tersebut.' },
+  SCHEDULE_CLASS_FORBIDDEN: { status: 403, message: 'Kelas tidak termasuk penugasan Asprak yang terverifikasi.' },
   SCHEDULE_LAB_FORBIDDEN: { status: 403, message: 'Laboratorium tidak termasuk penugasan Asprak yang terverifikasi.' },
   SCHEDULE_LEGACY_UNRESOLVED: { status: 409, message: 'Slot belum dapat diverifikasi. Hubungi Aslab untuk memeriksa jadwal lama yang mungkin bertabrakan.' },
   SCHEDULE_LAB_REQUIRED: { status: 409, message: 'Pilih laboratorium yang terdaftar dan sesuai dengan kelas serta mata kuliah.' },
