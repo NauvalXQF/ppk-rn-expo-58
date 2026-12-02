@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  LayoutAnimation,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -45,6 +48,41 @@ export function JadwalScreen() {
   const [filterKey, setFilterKey] = useState<string>('semua');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [searchAnim] = useState(() => new Animated.Value(0));
+
+  const handleToggleSearch = () => {
+    const nextOpen = !searchOpen;
+    if (Platform.OS !== 'web') {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    }
+    setSearchOpen(nextOpen);
+    if (!nextOpen) {
+      setSearchQuery('');
+      searchAnim.setValue(0);
+    } else {
+      searchAnim.setValue(0);
+      Animated.spring(searchAnim, {
+        toValue: 1,
+        damping: 20,
+        stiffness: 260,
+        useNativeDriver: true,
+      }).start();
+    }
+  };
+
+  const handleSelectFilter = (nextKey: string) => {
+    if (nextKey === filterKey) return;
+    if (Platform.OS !== 'web') {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    }
+    setFilterKey(nextKey);
+  };
+
+  const handleRefresh = () => {
+    setRefreshing(true);
+    setTimeout(() => setRefreshing(false), 500);
+  };
 
   const jadwalList = selectJadwalUntukPengguna(state);
   const sesiList = selectSesiUntukPengguna(state);
@@ -92,7 +130,11 @@ export function JadwalScreen() {
   }, [filterKey, searchQuery, sesiList, state.kelas]);
 
   return (
-    <ScreenContainer variant="gradient">
+    <ScreenContainer
+      variant="gradient"
+      onRefresh={handleRefresh}
+      refreshing={refreshing}
+    >
       <View style={styles.headerRow}>
         <Text style={styles.screenTitle}>
           {isAsisten ? 'Jadwal Asisten' : 'Jadwal'}
@@ -101,10 +143,7 @@ export function JadwalScreen() {
           <NotificationBell />
           <IconButton
             accessibilityLabel="Cari jadwal sesi"
-            onPress={() => {
-              setSearchOpen((prev) => !prev);
-              if (searchOpen) setSearchQuery('');
-            }}
+            onPress={handleToggleSearch}
           >
             <AppIcon
               name={searchOpen ? 'x' : 'search'}
@@ -116,7 +155,22 @@ export function JadwalScreen() {
       </View>
 
       {searchOpen ? (
-        <View style={styles.searchBox}>
+        <Animated.View
+          style={[
+            styles.searchBox,
+            {
+              opacity: searchAnim,
+              transform: [
+                {
+                  translateY: searchAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [-8, 0],
+                  }),
+                },
+              ],
+            },
+          ]}
+        >
           <AppIcon name="search" size={16} color={Colors.textMuted} />
           <TextInput
             value={searchQuery}
@@ -126,7 +180,7 @@ export function JadwalScreen() {
             style={styles.searchInput}
             autoFocus
           />
-        </View>
+        </Animated.View>
       ) : null}
 
       {isAsisten ? <PracticumCrudSection /> : null}
@@ -141,7 +195,7 @@ export function JadwalScreen() {
             key={opt.key}
             label={opt.label}
             active={filterKey === opt.key}
-            onPress={() => setFilterKey(opt.key)}
+            onPress={() => handleSelectFilter(opt.key)}
           />
         ))}
       </ScrollView>

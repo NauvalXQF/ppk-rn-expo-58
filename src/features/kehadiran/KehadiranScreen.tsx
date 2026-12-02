@@ -27,6 +27,8 @@ export function KehadiranScreen() {
   const user = state.currentUser;
   const uid = user?.peran === 'praktikan' ? user.id : null;
   const [history, setHistory] = useState<{ uid: string; items: RiwayatItem[]; error?: string }>();
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     if (!uid || !isFirebaseConfigured()) return;
@@ -43,7 +45,10 @@ export function KehadiranScreen() {
           error: 'Riwayat presensi lengkap belum dapat dimuat.',
         }));
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => void refresh(praktikanId), 30_000);
+        if (!controller.signal.aborted) {
+          setRefreshing(false);
+          timer = setTimeout(() => void refresh(praktikanId), 30_000);
+        }
       }
     }
     void refresh(uid);
@@ -51,7 +56,15 @@ export function KehadiranScreen() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [uid, state.presensi.length]);
+  }, [uid, state.presensi.length, refreshTick]);
+
+  const handleRefresh = () => {
+    setRefreshing(true);
+    setRefreshTick((value) => value + 1);
+    if (!uid || !isFirebaseConfigured()) {
+      setTimeout(() => setRefreshing(false), 400);
+    }
+  };
 
   if (!user || user.peran !== 'praktikan') {
     return null;
@@ -180,7 +193,11 @@ export function KehadiranScreen() {
   };
 
   return (
-    <ScreenContainer variant="gradient">
+    <ScreenContainer
+      variant="gradient"
+      onRefresh={handleRefresh}
+      refreshing={refreshing}
+    >
       {/* Header/Profile */}
       <View style={styles.profileHeader}>
         <View style={styles.profileLeft}>

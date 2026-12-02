@@ -1,8 +1,5 @@
 import type { PropsWithChildren } from 'react';
 import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,6 +7,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { AnimatedSheetModal } from '@/components/ui/AnimatedSheetModal';
 import { AppIcon } from '@/components/ui/AppIcon';
 import {
   Colors,
@@ -31,75 +29,65 @@ export function MapSheet({
   fullScreen?: boolean;
 }>) {
   return (
-    <Modal transparent animationType="slide" onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        style={styles.overlay}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    <AnimatedSheetModal
+      visible={true}
+      onRequestClose={onClose}
+      fullScreen={fullScreen}
+      avoidKeyboard={true}
+      sheetStyle={fullScreen ? undefined : styles.panelWrap}
+    >
+      <SafeAreaView
+        edges={
+          fullScreen
+            ? ['top', 'bottom', 'left', 'right']
+            : ['bottom', 'left', 'right']
+        }
+        style={fullScreen ? styles.fullScreen : styles.panel}
       >
-        {!fullScreen ? (
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            accessibilityLabel="Tutup panel"
-            accessibilityRole="button"
-            onPress={onClose}
-          />
-        ) : null}
-        <SafeAreaView
-          edges={
-            fullScreen
-              ? ['top', 'bottom', 'left', 'right']
-              : ['bottom', 'left', 'right']
-          }
-          style={fullScreen ? styles.fullScreen : styles.panel}
-          accessibilityViewIsModal
-        >
-          {!fullScreen ? <View style={styles.handle} /> : null}
-          <View style={[styles.header, fullScreen && styles.fullScreenHeader]}>
-            <Text accessibilityRole="header" style={styles.title}>
-              {title}
-            </Text>
-            {!fullScreen ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Tutup panel"
-                onPress={onClose}
-                style={({ pressed }) => [
-                  styles.closeCircle,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <AppIcon name="x" size={18} color={Colors.text} />
-              </Pressable>
-            ) : null}
-          </View>
-          {fullScreen ? (
-            children
-          ) : (
-            <ScrollView
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={styles.content}
-              showsVerticalScrollIndicator={false}
+        {!fullScreen ? <View style={styles.handle} /> : null}
+        <View style={[styles.header, fullScreen && styles.fullScreenHeader]}>
+          <Text accessibilityRole="header" style={styles.title}>
+            {title}
+          </Text>
+          {!fullScreen ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Tutup panel"
+              onPress={onClose}
+              style={({ pressed }) => [
+                styles.closeCircle,
+                pressed && styles.pressed,
+              ]}
             >
-              {children}
-            </ScrollView>
-          )}
-        </SafeAreaView>
-      </KeyboardAvoidingView>
-    </Modal>
+              <AppIcon name="x" size={18} color={Colors.text} />
+            </Pressable>
+          ) : null}
+        </View>
+        {fullScreen ? (
+          children
+        ) : (
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.content}
+            showsVerticalScrollIndicator={false}
+          >
+            {children}
+          </ScrollView>
+        )}
+      </SafeAreaView>
+    </AnimatedSheetModal>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-    backgroundColor: Colors.backdrop,
+  panelWrap: {
+    width: '100%',
+    maxWidth: 640,
+    alignSelf: 'center',
   },
   panel: {
     maxHeight: '88%',
     width: '100%',
-    maxWidth: 640,
-    alignSelf: 'center',
     borderTopLeftRadius: Radius.xl,
     borderTopRightRadius: Radius.xl,
     backgroundColor: Colors.surface,

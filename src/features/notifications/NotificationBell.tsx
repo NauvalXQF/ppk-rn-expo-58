@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import {
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { AnimatedSheetModal } from '@/components/ui/AnimatedSheetModal';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -98,19 +98,12 @@ export function NotificationBell() {
         ) : null}
       </View>
 
-      <Modal
+      <AnimatedSheetModal
         visible={visible}
-        animationType="slide"
-        transparent
         onRequestClose={() => setVisible(false)}
+        sheetStyle={styles.sheet}
       >
-        <View style={styles.backdrop}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={() => setVisible(false)}
-          />
-          <View style={styles.sheet}>
-            <SafeAreaView edges={['bottom']}>
+        <SafeAreaView edges={['bottom']}>
               <View style={styles.handle} />
               <View style={styles.sheetHeader}>
                 <View style={styles.titleCol}>
@@ -201,9 +194,7 @@ export function NotificationBell() {
                 )}
               </ScrollView>
             </SafeAreaView>
-          </View>
-        </View>
-      </Modal>
+      </AnimatedSheetModal>
     </>
   );
 }

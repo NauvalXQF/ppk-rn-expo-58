@@ -1,5 +1,13 @@
-import React from 'react';
-import { Pressable, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import React, { useState } from 'react';
+import {
+  Animated,
+  Platform,
+  Pressable,
+  StyleSheet,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { Colors, Radius } from '@/constants/theme';
 import { AppText } from './AppText';
 
@@ -16,26 +24,48 @@ export function FilterChip({
   onPress,
   style,
 }: FilterChipProps) {
+  const [scale] = useState(() => new Animated.Value(1));
+
+  const animateScale = (toValue: number) => {
+    Animated.spring(scale, {
+      toValue,
+      damping: 18,
+      stiffness: 320,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const handlePress = () => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    onPress();
+  };
+
   return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      style={({ pressed }) => [
-        styles.chip,
-        active ? styles.active : styles.inactive,
-        pressed && styles.pressed,
-        style,
-      ]}
-    >
-      <AppText
-        variant="caption"
-        weight={active ? 'medium' : 'regular'}
-        color={active ? Colors.textOnDark : Colors.text}
+    <Animated.View style={{ transform: [{ scale }] }}>
+      <Pressable
+        onPress={handlePress}
+        onPressIn={() => animateScale(0.94)}
+        onPressOut={() => animateScale(1)}
+        accessibilityRole="button"
+        accessibilityState={{ selected: active }}
+        style={({ pressed }) => [
+          styles.chip,
+          active ? styles.active : styles.inactive,
+          pressed && styles.pressed,
+          style,
+        ]}
       >
-        {label}
-      </AppText>
-    </Pressable>
+        <AppText
+          variant="caption"
+          weight={active ? 'medium' : 'regular'}
+          color={active ? Colors.textOnDark : Colors.text}
+        >
+          {label}
+        </AppText>
+      </Pressable>
+    </Animated.View>
   );
 }
 
@@ -58,6 +88,6 @@ const styles = StyleSheet.create({
     borderColor: Colors.glassBorder,
   },
   pressed: {
-    opacity: 0.85,
+    opacity: 0.88,
   },
 });

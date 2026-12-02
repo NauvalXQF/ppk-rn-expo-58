@@ -990,7 +990,7 @@ test('Kelola Lab lists legacy labs in Semua and filters only exact courses', () 
       },
       useEffect: (effect) => { loadCatalog ??= effect; },
     },
-    'react-native': { StyleSheet: { create: (styles) => styles }, ScrollView: 'scroll', View: 'view', Text: 'text', TouchableOpacity: 'touch' },
+    'react-native': { Platform: { OS: 'web' }, Pressable: 'pressable', StyleSheet: { create: (styles) => styles }, ScrollView: 'scroll', View: 'view', Text: 'text', TouchableOpacity: 'touch' },
     'expo-router': { Redirect: 'redirect' },
     'firebase/firestore': {
       collection: () => ({}),

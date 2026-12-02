@@ -1,10 +1,13 @@
+import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Redirect } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Image,
   KeyboardAvoidingView,
+  LayoutAnimation,
   Platform,
   Pressable,
   ScrollView,
@@ -28,6 +31,7 @@ import {
   Spacing,
 } from '@/constants/theme';
 import { useAuth } from '@/contexts/AuthContext';
+import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 import { kirimResetPassword, pesanErrorAuth } from '@/services/authService';
 
 type Mode = 'masuk' | 'daftar';
@@ -46,6 +50,46 @@ export default function IndexRoute() {
   const [forgotNotice, setForgotNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [segmentWidth, setSegmentWidth] = useState(0);
+  const [segmentX] = useState(() => new Animated.Value(0));
+  const [formOpacity] = useState(() => new Animated.Value(1));
+  const [formShiftY] = useState(() => new Animated.Value(0));
+  const hasPositionedSegmentRef = useRef(false);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const keyboardHeight = useKeyboardHeight();
+
+  const segmentSlotWidth = segmentWidth > 8 ? (segmentWidth - 8) / 2 : 0;
+
+  useEffect(() => {
+    if (segmentSlotWidth <= 0) return;
+    const targetX = mode === 'masuk' ? 0 : segmentSlotWidth;
+    if (!hasPositionedSegmentRef.current) {
+      segmentX.setValue(targetX);
+      hasPositionedSegmentRef.current = true;
+      return;
+    }
+    Animated.spring(segmentX, {
+      toValue: targetX,
+      damping: 20,
+      stiffness: 250,
+      mass: 0.8,
+      useNativeDriver: true,
+    }).start();
+  }, [mode, segmentSlotWidth, segmentX]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    };
+  }, []);
+
+  const scrollInputIntoView = () => {
+    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
+      scrollRef.current?.scrollToEnd({ animated: true });
+    }, 140);
+  };
 
   if (status === 'memuat') {
     return (
@@ -63,9 +107,42 @@ export default function IndexRoute() {
 
   const gantiMode = (berikutnya: Mode) => {
     if (berikutnya === mode) return;
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+      LayoutAnimation.configureNext({
+        duration: 240,
+        create: {
+          type: LayoutAnimation.Types.easeInEaseOut,
+          property: LayoutAnimation.Properties.opacity,
+        },
+        update: {
+          type: LayoutAnimation.Types.spring,
+          springDamping: 0.85,
+        },
+        delete: {
+          type: LayoutAnimation.Types.easeInEaseOut,
+          property: LayoutAnimation.Properties.opacity,
+        },
+      });
+    }
     setMode(berikutnya);
     setError(null);
     setForgotNotice(null);
+    formOpacity.setValue(0.45);
+    formShiftY.setValue(berikutnya === 'daftar' ? 8 : -8);
+    Animated.parallel([
+      Animated.timing(formOpacity, {
+        toValue: 1,
+        duration: 220,
+        useNativeDriver: true,
+      }),
+      Animated.spring(formShiftY, {
+        toValue: 0,
+        damping: 20,
+        stiffness: 240,
+        useNativeDriver: true,
+      }),
+    ]).start();
   };
 
   const handlePasswordReset = async () => {
@@ -146,7 +223,14 @@ export default function IndexRoute() {
           style={styles.flex}
         >
           <ScrollView
-            contentContainerStyle={styles.scrollContent}
+            ref={scrollRef}
+            contentContainerStyle={[
+              styles.scrollContent,
+              keyboardHeight > 0 && {
+                justifyContent: 'flex-start',
+                paddingBottom: keyboardHeight + Spacing.xl,
+              },
+            ]}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
@@ -174,12 +258,34 @@ export default function IndexRoute() {
               ) : null}
 
               <AppCard style={styles.card}>
-                <View style={styles.segmentWrap}>
+                <View
+                  style={styles.segmentWrap}
+                  onLayout={(event) => {
+                    const next = event.nativeEvent.layout.width;
+                    if (next > 0 && Math.abs(next - segmentWidth) > 0.5) {
+                      setSegmentWidth(next);
+                    }
+                  }}
+                >
+                  {segmentSlotWidth > 0 ? (
+                    <Animated.View
+                      pointerEvents="none"
+                      style={[
+                        styles.segmentSlidingPill,
+                        {
+                          width: segmentSlotWidth,
+                          transform: [{ translateX: segmentX }],
+                        },
+                      ]}
+                    />
+                  ) : null}
                   <Pressable
                     onPress={() => gantiMode('masuk')}
                     style={[
                       styles.segmentItem,
-                      mode === 'masuk' && styles.segmentActive,
+                      mode === 'masuk' &&
+                        segmentSlotWidth <= 0 &&
+                        styles.segmentActive,
                     ]}
                   >
                     <Text
@@ -195,7 +301,9 @@ export default function IndexRoute() {
                     onPress={() => gantiMode('daftar')}
                     style={[
                       styles.segmentItem,
-                      mode === 'daftar' && styles.segmentActive,
+                      mode === 'daftar' &&
+                        segmentSlotWidth <= 0 &&
+                        styles.segmentActive,
                     ]}
                   >
                     <Text
@@ -209,114 +317,127 @@ export default function IndexRoute() {
                   </Pressable>
                 </View>
 
-                {mode === 'daftar' ? (
-                  <>
-                    <FormField
-                      label="Nama Lengkap"
-                      required
-                      value={nama}
-                      onChangeText={setNama}
-                      placeholder="Contoh: Budi Santoso"
-                      autoCapitalize="words"
-                    />
-                    <FormField
-                      label="NIM (Opsional)"
-                      value={nim}
-                      onChangeText={setNim}
-                      placeholder="Contoh: 24060122140001"
-                      autoCapitalize="none"
-                    />
-                  </>
-                ) : null}
+                <Animated.View
+                  style={[
+                    styles.formBody,
+                    {
+                      opacity: formOpacity,
+                      transform: [{ translateY: formShiftY }],
+                    },
+                  ]}
+                >
+                  {mode === 'daftar' ? (
+                    <>
+                      <FormField
+                        label="Nama Lengkap"
+                        required
+                        value={nama}
+                        onChangeText={setNama}
+                        placeholder="Contoh: Budi Santoso"
+                        autoCapitalize="words"
+                      />
+                      <FormField
+                        label="NIM (Opsional)"
+                        value={nim}
+                        onChangeText={setNim}
+                        placeholder="Contoh: 24060122140001"
+                        autoCapitalize="none"
+                      />
+                    </>
+                  ) : null}
 
-                <FormField
-                  label="Email"
-                  required
-                  value={email}
-                  onChangeText={setEmail}
-                  placeholder="nama@kampus.ac.id"
-                  keyboardType="email-address"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-
-                <FormField
-                  label="Password"
-                  required
-                  value={password}
-                  onChangeText={setPassword}
-                  placeholder="Minimal 6 karakter"
-                  secureTextEntry={!showPassword}
-                  autoCapitalize="none"
-                  rightAccessory={
-                    Platform.OS !== 'web' ? (
-                      <Pressable
-                        onPress={() => setShowPassword((prev) => !prev)}
-                        hitSlop={8}
-                        accessibilityRole="button"
-                        accessibilityLabel={
-                          showPassword ? 'Sembunyikan password' : 'Tampilkan password'
-                        }
-                        style={styles.togglePassBtn}
-                      >
-                        <Text style={styles.togglePassText}>
-                          {showPassword ? 'Sembunyikan' : 'Tampilkan'}
-                        </Text>
-                      </Pressable>
-                    ) : undefined
-                  }
-                />
-
-                {mode === 'daftar' ? (
                   <FormField
-                    label="Konfirmasi Password"
+                    label="Email"
                     required
-                    value={confirmPassword}
-                    onChangeText={setConfirmPassword}
-                    placeholder="Ulangi password"
+                    value={email}
+                    onChangeText={setEmail}
+                    placeholder="nama@kampus.ac.id"
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    onFocus={scrollInputIntoView}
+                  />
+
+                  <FormField
+                    label="Password"
+                    required
+                    value={password}
+                    onChangeText={setPassword}
+                    placeholder="Minimal 6 karakter"
                     secureTextEntry={!showPassword}
                     autoCapitalize="none"
+                    onFocus={scrollInputIntoView}
+                    rightAccessory={
+                      Platform.OS !== 'web' ? (
+                        <Pressable
+                          onPress={() => setShowPassword((prev) => !prev)}
+                          hitSlop={8}
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            showPassword ? 'Sembunyikan password' : 'Tampilkan password'
+                          }
+                          style={styles.togglePassBtn}
+                        >
+                          <Text style={styles.togglePassText}>
+                            {showPassword ? 'Sembunyikan' : 'Tampilkan'}
+                          </Text>
+                        </Pressable>
+                      ) : undefined
+                    }
                   />
-                ) : null}
 
-                {mode === 'masuk' ? (
-                  <View style={styles.forgotRow}>
-                    <Pressable
-                      onPress={handlePasswordReset}
-                      disabled={loading}
-                      hitSlop={8}
-                    >
-                      <Text style={styles.forgotText}>Lupa password?</Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-
-                {forgotNotice && mode === 'masuk' ? (
-                  <InfoBanner
-                    tone="info"
-                    message={forgotNotice}
-                  />
-                ) : null}
-
-                {error ? <InfoBanner message={error} tone="danger" /> : null}
-                {!error && authError ? (
-                  <View style={styles.retryBox}>
-                    <InfoBanner message={authError} tone="danger" />
-                    <AppButton
-                      label="Coba Muat Ulang Profil"
-                      variant="secondary"
-                      size="sm"
-                      onPress={() => void retryProfile()}
+                  {mode === 'daftar' ? (
+                    <FormField
+                      label="Konfirmasi Password"
+                      required
+                      value={confirmPassword}
+                      onChangeText={setConfirmPassword}
+                      placeholder="Ulangi password"
+                      secureTextEntry={!showPassword}
+                      autoCapitalize="none"
+                      onFocus={scrollInputIntoView}
                     />
-                  </View>
-                ) : null}
+                  ) : null}
 
-                <AppButton
-                  label={mode === 'daftar' ? 'Buat Akun Praktikan' : 'Masuk'}
-                  onPress={handleSubmit}
-                  loading={loading}
-                  disabled={!isFirebaseConfigured}
-                />
+                  {mode === 'masuk' ? (
+                    <View style={styles.forgotRow}>
+                      <Pressable
+                        onPress={handlePasswordReset}
+                        disabled={loading}
+                        hitSlop={8}
+                      >
+                        <Text style={styles.forgotText}>Lupa password?</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
+
+                  {forgotNotice && mode === 'masuk' ? (
+                    <InfoBanner
+                      tone="info"
+                      message={forgotNotice}
+                    />
+                  ) : null}
+
+                  {error ? <InfoBanner message={error} tone="danger" /> : null}
+                  {!error && authError ? (
+                    <View style={styles.retryBox}>
+                      <InfoBanner message={authError} tone="danger" />
+                      <AppButton
+                        label="Coba Muat Ulang Profil"
+                        variant="secondary"
+                        size="sm"
+                        onPress={() => void retryProfile()}
+                      />
+                    </View>
+                  ) : null}
+
+                  <AppButton
+                    label={mode === 'daftar' ? 'Buat Akun Praktikan' : 'Masuk'}
+                    onPress={handleSubmit}
+                    loading={loading}
+                    disabled={!isFirebaseConfigured}
+                  />
+                </Animated.View>
               </AppCard>
 
               <Text style={styles.helper}>
@@ -426,11 +547,23 @@ const styles = StyleSheet.create({
   },
   segmentWrap: {
     flexDirection: 'row',
+    position: 'relative',
     backgroundColor: Colors.glassStrong,
     borderRadius: Radius.pill,
     padding: 4,
     borderWidth: 1,
     borderColor: Colors.glassBorder,
+  },
+  segmentSlidingPill: {
+    position: 'absolute',
+    top: 4,
+    left: 4,
+    height: 40,
+    borderRadius: Radius.pill,
+    backgroundColor: Colors.primary,
+  },
+  formBody: {
+    gap: Spacing.md,
   },
   segmentItem: {
     flex: 1,

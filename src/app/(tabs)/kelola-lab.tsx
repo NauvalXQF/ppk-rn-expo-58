@@ -27,6 +27,8 @@ import { Redirect } from 'expo-router';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import {
+  Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -54,10 +56,13 @@ function ToolRow({
   last = false,
 }: ToolRowProps) {
   return (
-    <TouchableOpacity
-      activeOpacity={0.75}
+    <Pressable
       onPress={onPress}
-      style={[styles.toolRow, !last && styles.toolRowBorder]}
+      style={({ pressed }) => [
+        styles.toolRow,
+        !last && styles.toolRowBorder,
+        pressed && styles.toolRowPressed,
+      ]}
     >
       <View style={[styles.toolIconBox, { backgroundColor: iconBg }]}>
         <AppIcon name={icon} size={18} color={iconColor} />
@@ -69,7 +74,7 @@ function ToolRow({
         </Text>
       </View>
       <AppIcon name="arrow-up-right" size={16} color={Colors.textMuted} />
-    </TouchableOpacity>
+    </Pressable>
   );
 }
 
@@ -107,6 +112,13 @@ export default function KelolaLabScreen() {
   const [editingLabId, setEditingLabId] = useState<string | null>(null);
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = () => {
+    setRefreshing(true);
+    labData.retry();
+    setTimeout(() => setRefreshing(false), 550);
+  };
 
   if (pengguna && pengguna.role !== 'aslab') {
     return <Redirect href="/jadwal" />;
@@ -170,7 +182,12 @@ export default function KelolaLabScreen() {
   }
 
   return (
-    <ScreenContainer variant="gradient" hasTabBar={true}>
+    <ScreenContainer
+      variant="gradient"
+      hasTabBar={true}
+      onRefresh={handleRefresh}
+      refreshing={refreshing}
+    >
       <View style={styles.content}>
         {/* Header Section */}
         <View style={styles.headerRow}>
@@ -550,6 +567,10 @@ const styles = StyleSheet.create({
   toolRowBorder: {
     borderBottomWidth: 1,
     borderBottomColor: Colors.border,
+  },
+  toolRowPressed: {
+    backgroundColor: Colors.primarySoft,
+    transform: [{ scale: Platform.OS === 'web' ? 1 : 0.99 }],
   },
   toolIconBox: {
     width: 36,

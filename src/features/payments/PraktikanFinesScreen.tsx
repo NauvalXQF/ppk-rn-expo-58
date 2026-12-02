@@ -25,6 +25,7 @@ export function PraktikanFinesScreen({ uid, initialTab }: { uid: string; initial
   const [fineError, setFineError] = useState(false);
   const [historyError, setHistoryError] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     const stopFines = subscribeFines(uid, setFines, () => setFineError(true));
@@ -45,9 +46,14 @@ export function PraktikanFinesScreen({ uid, initialTab }: { uid: string; initial
     setHistoryError(false);
     setAttempt((value) => value + 1);
   }
+  function handleRefresh() {
+    setRefreshing(true);
+    retry();
+    setTimeout(() => setRefreshing(false), 550);
+  }
 
   return (
-    <ScreenContainer>
+    <ScreenContainer onRefresh={handleRefresh} refreshing={refreshing}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
         <AppText variant="title" weight="semibold">Denda</AppText>
         <NotificationBell />
