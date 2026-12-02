@@ -1,5 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Animated,
+  LayoutAnimation,
+  Platform,
   StyleSheet,
   Text,
   View,
@@ -70,6 +73,37 @@ function KpiCard({
   );
 }
 
+function AnimatedChartBar({
+  targetHeight,
+  color,
+}: {
+  targetHeight: number;
+  color: string;
+}) {
+  const [heightAnim] = useState(() => new Animated.Value(6));
+
+  useEffect(() => {
+    Animated.spring(heightAnim, {
+      toValue: targetHeight,
+      damping: 18,
+      stiffness: 180,
+      useNativeDriver: false,
+    }).start();
+  }, [heightAnim, targetHeight]);
+
+  return (
+    <Animated.View
+      style={[
+        styles.barFill,
+        {
+          height: heightAnim,
+          backgroundColor: color,
+        },
+      ]}
+    />
+  );
+}
+
 export function AslabDashboardView({
   actor,
   metrics,
@@ -81,6 +115,14 @@ export function AslabDashboardView({
   const router = useRouter();
   const [subTab, setSubTab] = useState<'kegiatan' | 'keuangan'>('kegiatan');
   const dateRange = getDateRange(period, referenceDate);
+
+  const handleSwitchSubTab = (next: 'kegiatan' | 'keuangan') => {
+    if (next === subTab) return;
+    if (Platform.OS !== 'web') {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    }
+    setSubTab(next);
+  };
 
   const activeAndUpcomingSessions = [
     ...metrics.ongoingSessions,
@@ -287,14 +329,9 @@ export function AslabDashboardView({
               <View key={item.label} style={styles.barCol}>
                 <Text style={styles.barCount}>{item.count}</Text>
                 <View style={styles.barTrack}>
-                  <View
-                    style={[
-                      styles.barFill,
-                      {
-                        height: barHeight,
-                        backgroundColor: item.count > 0 ? item.color : Colors.border,
-                      },
-                    ]}
+                  <AnimatedChartBar
+                    targetHeight={barHeight}
+                    color={item.count > 0 ? item.color : Colors.border}
                   />
                 </View>
                 <Text style={styles.barLabel}>{item.label}</Text>
@@ -422,12 +459,12 @@ export function AslabDashboardView({
           <FilterChip
             label="Riwayat Kegiatan Lab"
             active={subTab === 'kegiatan'}
-            onPress={() => setSubTab('kegiatan')}
+            onPress={() => handleSwitchSubTab('kegiatan')}
           />
           <FilterChip
             label="Riwayat Keuangan Denda"
             active={subTab === 'keuangan'}
-            onPress={() => setSubTab('keuangan')}
+            onPress={() => handleSwitchSubTab('keuangan')}
           />
         </View>
 

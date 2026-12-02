@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -11,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { AnimatedSheetModal } from '@/components/ui/AnimatedSheetModal';
 import { AppIcon } from '@/components/ui/AppIcon';
 import { CalendarPickerModal } from '@/components/ui/CalendarPickerModal';
 
@@ -642,20 +642,18 @@ export function PracticumCrudSection() {
         </View>
       </AppCard>
 
-      <Modal
+      <AnimatedSheetModal
         visible={expanded}
-        transparent
-        animationType="slide"
+        avoidKeyboard={true}
+        onBackdropPress={closeModal}
         onRequestClose={() => {
           if (viewMode === 'pick-account') setViewMode('form');
           else if (viewMode === 'form') setViewMode('list');
           else closeModal();
         }}
+        sheetStyle={styles.sheet}
       >
-        <View style={styles.modalBackdrop}>
-          <Pressable style={styles.backdropTap} onPress={closeModal} />
-          <View style={styles.sheet}>
-            <SafeAreaView edges={['bottom']} style={styles.sheetSafe}>
+        <SafeAreaView edges={['bottom']} style={styles.sheetSafe}>
               <View style={styles.handle} />
 
               {/* HEADER: List-First vs Focused Form vs Account Picker */}
@@ -1428,9 +1426,7 @@ export function PracticumCrudSection() {
                 ) : null}
               </ScrollView>
             </SafeAreaView>
-          </View>
-        </View>
-      </Modal>
+      </AnimatedSheetModal>
       <LabPickerModal
         visible={labPickerTarget !== null}
         laboratories={labPickerTarget === 'jadwal' ? scheduleLabs : sessionLabs}

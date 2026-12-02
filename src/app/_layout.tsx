@@ -67,9 +67,18 @@ export default function RootLayout() {
           >
             <Stack.Screen name="index" />
             <Stack.Screen name="(tabs)" />
-            <Stack.Screen name="sesi/[sesiId]" />
-            <Stack.Screen name="presensi/[sesiId]" />
-            <Stack.Screen name="pembayaran/[fineId]" />
+            <Stack.Screen
+              name="sesi/[sesiId]"
+              options={{ animation: 'slide_from_right' }}
+            />
+            <Stack.Screen
+              name="presensi/[sesiId]"
+              options={{ animation: 'slide_from_right' }}
+            />
+            <Stack.Screen
+              name="pembayaran/[fineId]"
+              options={{ animation: 'slide_from_right' }}
+            />
           </Stack>
         </NotificationProvider>
       </AuthProvider>

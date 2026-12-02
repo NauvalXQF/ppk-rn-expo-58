@@ -1,7 +1,16 @@
 import { Colors, Gradients, Spacing } from '@/constants/theme';
+import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
 import { LinearGradient } from 'expo-linear-gradient';
 import { type ReactNode } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  View,
+  type ViewStyle,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 interface ScreenContainerProps {
@@ -10,6 +19,8 @@ interface ScreenContainerProps {
   variant?: 'gradient' | 'list' | 'plain';
   hasTabBar?: boolean;
   contentStyle?: ViewStyle;
+  onRefresh?: () => void;
+  refreshing?: boolean;
 }
 
 export function ScreenContainer({
@@ -18,8 +29,15 @@ export function ScreenContainer({
   variant = 'gradient',
   hasTabBar = true,
   contentStyle,
+  onRefresh,
+  refreshing = false,
 }: ScreenContainerProps) {
-  const bottomPad = hasTabBar ? 104 : Spacing.lg;
+  const keyboardHeight = useKeyboardHeight();
+  const baseBottomPad = hasTabBar ? 104 : Spacing.lg;
+  const bottomPad =
+    keyboardHeight > 0
+      ? Math.max(baseBottomPad, keyboardHeight + Spacing.lg)
+      : baseBottomPad;
 
   const inner = scrollable ? (
     <ScrollView
@@ -30,6 +48,16 @@ export function ScreenContainer({
       ]}
       showsVerticalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
+      refreshControl={
+        onRefresh ? (
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={Colors.primary}
+            colors={[Colors.primary]}
+          />
+        ) : undefined
+      }
     >
       <View style={styles.innerContainer}>{children}</View>
     </ScrollView>

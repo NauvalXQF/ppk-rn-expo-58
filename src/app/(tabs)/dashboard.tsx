@@ -27,6 +27,13 @@ export default function AslabDashboardScreen() {
   const [fines, setFines] = useState<FineRecord[]>([]);
   const [members, setMembers] = useState<{ uid: string; classId: string; active: true }[]>([]);
   const [memberError, setMemberError] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const handleRefresh = () => {
+    setRefreshing(true);
+    labData.retry();
+    setTimeout(() => setRefreshing(false), 550);
+  };
 
   const isAslab = pengguna?.role === 'aslab';
 
@@ -62,7 +69,12 @@ export default function AslabDashboardScreen() {
   const isLoading = labData.snapshot === undefined && !labData.error;
 
   return (
-    <ScreenContainer variant="gradient" hasTabBar={true}>
+    <ScreenContainer
+      variant="gradient"
+      hasTabBar={true}
+      onRefresh={handleRefresh}
+      refreshing={refreshing}
+    >
       {isLoading ? (
         <View style={styles.skeletonWrap}>
           <View style={styles.skeletonGrid}>

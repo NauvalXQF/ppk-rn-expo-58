@@ -1,7 +1,8 @@
 import React from 'react';
-import { Modal, View, Text, StyleSheet, Pressable } from 'react-native';
+import { View, Text, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Colors, FontFamily, FontSize, Radius, Shadow, Spacing } from '@/constants/theme';
+import { AnimatedSheetModal } from './AnimatedSheetModal';
 import { AppButton } from './AppButton';
 
 export interface ConfirmSheetProps {
@@ -41,48 +42,43 @@ export function ConfirmSheet({
   };
 
   return (
-    <Modal
+    <AnimatedSheetModal
       visible={visible}
-      transparent
-      animationType="fade"
       onRequestClose={onClose}
+      onBackdropPress={submitting ? () => {} : onClose}
+      sheetStyle={styles.sheetContainer}
     >
-      <View style={styles.overlay}>
-        <Pressable style={styles.backdrop} onPress={submitting ? undefined : onClose} />
-        <View style={styles.sheetContainer} accessibilityViewIsModal>
-          <SafeAreaView edges={['bottom']} style={styles.safeArea}>
-            <View style={styles.content}>
-              <View style={styles.dragHandle} />
-              <Text style={styles.title}>{title}</Text>
-              {description ? (
-                <Text style={styles.description}>{description}</Text>
-              ) : null}
-              {children}
+      <SafeAreaView edges={['bottom']} style={styles.safeArea}>
+        <View style={styles.content}>
+          <View style={styles.dragHandle} />
+          <Text style={styles.title}>{title}</Text>
+          {description ? (
+            <Text style={styles.description}>{description}</Text>
+          ) : null}
+          {children}
 
-              <View style={styles.actionRow}>
-                <View style={styles.buttonWrapper}>
-                  <AppButton
-                    label={cancelLabel}
-                    variant="secondary"
-                    disabled={submitting}
-                    onPress={onClose}
-                  />
-                </View>
-                <View style={styles.buttonWrapper}>
-                  <AppButton
-                    label={confirmLabel}
-                    variant={tone === 'danger' ? 'danger' : 'primary'}
-                    loading={submitting}
-                    disabled={submitting}
-                    onPress={handleConfirm}
-                  />
-                </View>
-              </View>
+          <View style={styles.actionRow}>
+            <View style={styles.buttonWrapper}>
+              <AppButton
+                label={cancelLabel}
+                variant="secondary"
+                disabled={submitting}
+                onPress={onClose}
+              />
             </View>
-          </SafeAreaView>
+            <View style={styles.buttonWrapper}>
+              <AppButton
+                label={confirmLabel}
+                variant={tone === 'danger' ? 'danger' : 'primary'}
+                loading={submitting}
+                disabled={submitting}
+                onPress={handleConfirm}
+              />
+            </View>
+          </View>
         </View>
-      </View>
-    </Modal>
+      </SafeAreaView>
+    </AnimatedSheetModal>
   );
 }
 
