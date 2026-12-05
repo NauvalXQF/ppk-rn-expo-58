@@ -26,6 +26,7 @@ import {
   saveClassMemberToFirestore,
   saveClassToFirestore,
   saveScheduleToFirestore,
+  isPracticumNotificationUnconfirmed,
   saveSessionToFirestore,
   subscribePracticumRealtime,
   updateSessionStatusInFirestore,
@@ -405,7 +406,7 @@ export interface AppContextValue {
   isRemote: boolean;
   schedulingLabIds: readonly string[];
   clearError: () => void;
-  bukaSesi: (sesiId: string) => Promise<void>;
+  bukaSesi: (sesiId: string) => Promise<{ notificationUnconfirmed: boolean }>;
   tutupSesi: (sesiId: string) => Promise<void>;
   catatPresensi: (
     sesiId: string,
@@ -413,7 +414,7 @@ export interface AppContextValue {
     geo?: GeoAttendancePayload,
     labTarget?: LabGeofenceTarget,
   ) => Promise<Presensi>;
-  simpanKelas: (input: { id?: string; nama: string; praktikumId?: string }) => Promise<Kelas>;
+  simpanKelas: (input: { id?: string; nama: string; praktikumId?: string; expectedSingleCourse?: boolean }) => Promise<Kelas>;
   hapusKelas: (kelasId: string) => Promise<void>;
   simpanPeserta: (input: {
     id?: string;
@@ -431,7 +432,7 @@ export interface AppContextValue {
     ruang: string;
     labId?: string;
     topik: string;
-  }) => Promise<Jadwal>;
+  }) => Promise<{ saved: Jadwal; notificationUnconfirmed: boolean }>;
   hapusJadwal: (jadwalId: string) => Promise<void>;
   simpanSesi: (input: {
     id?: string;
@@ -450,7 +451,7 @@ export interface AppContextValue {
     jamMulai: string;
     jamSelesai: string;
     status?: StatusSesi;
-  }) => Promise<Sesi>;
+  }) => Promise<{ saved: Sesi; notificationUnconfirmed: boolean }>;
   hapusSesi: (sesiId: string) => Promise<void>;
 }
 
@@ -637,7 +638,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     return unsub;
   }, [isRemote, currentUserId, currentUserRole, sessionIdsKey]);
 
-  const runAsync = useCallback(async <T,>(fn: () => Promise<T>): Promise<T> => {
+  const runAsync = useCallback(async <T,>(fn: () => Promise<T>, reportError = true): Promise<T> => {
     setLoading(true);
     setError(null);
     try {
@@ -645,7 +646,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Terjadi kesalahan pada operasi data.';
-      setError(msg);
+      if (reportError) setError(msg);
       throw err;
     } finally {
       setLoading(false);
@@ -653,8 +654,9 @@ export function AppProvider({ children }: PropsWithChildren) {
   }, []);
 
   const bukaSesi = useCallback(
-    async (sesiId: string) => {
-      await runAsync(async () => {
+    async (sesiId: string) =>
+      runAsync(async () => {
+        let notificationUnconfirmed = false;
         const targetSesi = state.sesi.find((s) => s.id === sesiId);
         if (isRemote) {
           await updateSessionStatusInFirestore(state.currentUser, sesiId, 'open');
@@ -666,7 +668,7 @@ export function AppProvider({ children }: PropsWithChildren) {
           const fallbackMembers = state.pengguna.filter(
             (u): u is Praktikan => u.peran === 'praktikan',
           );
-          notifySessionOpened(
+          notificationUnconfirmed = await isPracticumNotificationUnconfirmed(() => notifySessionOpened(
             {
               sessionId: targetSesi.id,
               classId: targetSesi.kelasId,
@@ -675,10 +677,10 @@ export function AppProvider({ children }: PropsWithChildren) {
               ruang: targetSesi.ruang,
             },
             notificationAudience(state.currentUser, isRemote, fallbackMembers),
-          ).catch(() => {});
+          ));
         }
-      });
-    },
+        return { notificationUnconfirmed };
+      }, false),
     [isRemote, runAsync, state.currentUser, state.pengguna, state.sesi],
   );
 
@@ -694,7 +696,7 @@ export function AppProvider({ children }: PropsWithChildren) {
         } else {
           rawDispatch({ type: 'TUTUP_SESI', sesiId });
         }
-      });
+      }, false);
     },
     [isRemote, runAsync, state.currentUser],
   );
@@ -746,17 +748,17 @@ export function AppProvider({ children }: PropsWithChildren) {
   );
 
   const simpanKelas = useCallback(
-    async (input: { id?: string; nama: string; praktikumId?: string }) =>
+    async (input: { id?: string; nama: string; praktikumId?: string; expectedSingleCourse?: boolean }) =>
       runAsync(async () => {
         const existing = state.kelas.find((kelas) => kelas.id === input.id);
-        const praktikumId = existing?.praktikumId ?? input.praktikumId ?? 'praktikum-ppk';
+        const praktikumId = existing?.praktikumId ?? input.praktikumId;
         const saved = await saveClassToFirestore(state.currentUser, { ...input, praktikumId });
         rawDispatch({
           type: input.id ? 'UBAH_KELAS' : 'TAMBAH_KELAS',
-          kelas: saved,
+          kelas: { ...existing, ...saved },
         });
         return saved;
-      }),
+      }, false),
     [runAsync, state.currentUser, state.kelas],
   );
 
@@ -813,11 +815,12 @@ export function AppProvider({ children }: PropsWithChildren) {
           type: isUpdate ? 'UBAH_JADWAL' : 'TAMBAH_JADWAL',
           jadwal: saved,
         });
+        let notificationUnconfirmed = false;
         if (isUpdate) {
           const fallbackMembers = state.pengguna.filter(
             (u): u is Praktikan => u.peran === 'praktikan',
           );
-          notifyScheduleChanged(
+          notificationUnconfirmed = await isPracticumNotificationUnconfirmed(() => notifyScheduleChanged(
             {
               classId: saved.kelasId,
               scheduleId: saved.id,
@@ -826,10 +829,10 @@ export function AppProvider({ children }: PropsWithChildren) {
               waktu: `${saved.hari}, ${saved.jamMulai}-${saved.jamSelesai}`,
             },
             notificationAudience(state.currentUser, isRemote, fallbackMembers),
-          ).catch(() => {});
+          ));
         }
-        return saved;
-      }),
+        return { saved, notificationUnconfirmed };
+      }, false),
     [isRemote, runAsync, state.currentUser, state.kelas, state.pengguna],
   );
 
@@ -871,6 +874,7 @@ export function AppProvider({ children }: PropsWithChildren) {
         if (!isRemote) {
           rawDispatch({ type: isUpdate ? 'UBAH_SESI' : 'TAMBAH_SESI', sesi: saved });
         }
+        let notificationUnconfirmed = false;
         const jadwalBerubah =
           isUpdate &&
           (!previousSesi ||
@@ -883,7 +887,7 @@ export function AppProvider({ children }: PropsWithChildren) {
           const fallbackMembers = state.pengguna.filter(
             (u): u is Praktikan => u.peran === 'praktikan',
           );
-          notifyScheduleChanged(
+          notificationUnconfirmed = await isPracticumNotificationUnconfirmed(() => notifyScheduleChanged(
             {
               classId: saved.kelasId,
               sessionId: saved.id,
@@ -893,10 +897,10 @@ export function AppProvider({ children }: PropsWithChildren) {
               waktu: `${saved.tanggal} ${saved.jamMulai}-${saved.jamSelesai}`,
             },
             notificationAudience(state.currentUser, isRemote, fallbackMembers),
-          ).catch(() => {});
+          ));
         }
-        return saved;
-      }),
+        return { saved, notificationUnconfirmed };
+      }, false),
     [isRemote, runAsync, state.currentUser, state.kelas, state.pengguna, state.sesi],
   );
 

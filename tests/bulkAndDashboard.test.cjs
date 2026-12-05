@@ -258,7 +258,10 @@ test('commitBulkLaboratorium, commitBulkPraktikan, commitBulkAsprak write only v
       writeBatch: () => mockBatch,
       runTransaction: async (_db, work) => {
         if (failMemberChunk && ++memberChunkAttempts === 2) throw new Error('temporary failure');
-        return work({ get: async () => ({ exists: () => false }), set: mockBatch.set });
+        return work({ get: async (ref) => ({
+          exists: () => false,
+          data: () => ref.path.includes('/classes/') ? { praktikumId: 'c1', aktif: true } : undefined,
+        }), set: mockBatch.set });
       },
       arrayUnion: (...items) => items,
       arrayRemove: (...items) => items,
@@ -266,6 +269,7 @@ test('commitBulkLaboratorium, commitBulkPraktikan, commitBulkAsprak write only v
       where: () => ({}),
       getDoc: async () => ({ exists: () => false }),
       getDocs: async () => ({ docs: [] }),
+      getDocsFromServer: async () => ({ docs: [] }),
     },
   });
 
@@ -340,12 +344,13 @@ test('commitBulkLaboratorium, commitBulkPraktikan, commitBulkAsprak write only v
     },
   );
   assert.equal(praktikanResult.successCount, 1);
-  assert.equal(operations.length, 1);
-  assert.equal(operations[0].ref.id, 'lab-1_uid-real-1');
-  assert.equal(operations[0].data.uid, 'uid-real-1');
-  assert.equal(operations[0].data.nim, '245150200111001');
-  assert.equal(operations[0].data.active, true);
-  assert.deepEqual(Object.keys(operations[0].data).sort(), [
+  assert.equal(operations.length, 2);
+  assert.deepEqual(operations[0].data, { memberId: 'lab-1_uid-real-1', classId: 'lab-1' });
+  assert.equal(operations[1].ref.id, 'lab-1_uid-real-1');
+  assert.equal(operations[1].data.uid, 'uid-real-1');
+  assert.equal(operations[1].data.nim, '245150200111001');
+  assert.equal(operations[1].data.active, true);
+  assert.deepEqual(Object.keys(operations[1].data).sort(), [
     'active',
     'classId',
     'createdAt',
@@ -359,13 +364,36 @@ test('commitBulkLaboratorium, commitBulkPraktikan, commitBulkAsprak write only v
   const memberRows = Array.from({ length: 16 }, (_, index) => ({
     ...praktikanRows[0], id: 'user-' + index, index: index + 1,
   }));
+  let provisioningCalls = 0;
+  const provisionUsers = labAssignmentService.reuseConfirmedProvisioning(async ({ users }) => {
+    provisioningCalls++;
+    return users.map(({ rowId }) => ({ rowId, outcome: 'existing', uid: rowId }));
+  });
   const partialMembers = await labAssignmentService.commitBulkPraktikan(actorAslab, 'lab-1', memberRows, {
     courseId: 'c1',
-    provisionUsers: async ({ users }) => users.map(({ rowId }) => ({ rowId, outcome: 'existing', uid: rowId })),
+    provisionUsers,
   });
-  assert.equal(partialMembers.successCount, 15);
-  assert.deepEqual(partialMembers.committedRowIds, memberRows.slice(0, 15).map(({ id }) => id));
-  assert.match(partialMembers.errors[0], /baris 16 belum terkonfirmasi/);
+  assert.equal(partialMembers.successCount, 5);
+  assert.deepEqual(partialMembers.committedRowIds, memberRows.slice(0, 5).map(({ id }) => id));
+  assert.match(partialMembers.errors[0], /Baris 6: Akun dan profil existing terverifikasi.*Keanggotaan belum terkonfirmasi/);
+  assert.match(partialMembers.errors.at(-1), /Baris 16:.*Keanggotaan belum diproses/);
+  failMemberChunk = false;
+  const retried = await labAssignmentService.commitBulkPraktikan(actorAslab, 'lab-1', memberRows.slice(5), {
+    courseId: 'c1', provisionUsers,
+  });
+  assert.equal(retried.successCount, 11);
+  assert.equal(provisioningCalls, 1);
+
+  failMemberChunk = true;
+  memberChunkAttempts = 1;
+  const assistantRows = [{ id: 'asprak', index: 1, status: 'accepted', isValid: true,
+    data: { nama: 'QA Asprak', email: 'asprak@example.test', nip: '1234' } }];
+  const partialAsprak = await labAssignmentService.commitBulkAsprak(actorAslab, 'lab-1', 'c1', assistantRows, {
+    provisionUsers: async () => [{ rowId: 'asprak', outcome: 'created', uid: 'asprak' }],
+  });
+  assert.equal(partialAsprak.successCount, 0);
+  assert.deepEqual(partialAsprak.committedRowIds, []);
+  assert.match(partialAsprak.errors[0], /Akun dan profil dibuat.*Penugasan belum terkonfirmasi/);
 });
 
 // ============================================================================
@@ -408,6 +436,51 @@ test('bulk provisioning requests reset only for accounts created and keeps faile
   assert.deepEqual(sent, ['new@example.test', 'delay@example.test']);
   assert.deepEqual(results[2], { rowId: '3', outcome: 'created', uid: 'new-two', activationEmailFailed: true });
   assert.deepEqual(results[3], { rowId: '4', outcome: 'conflict', code: 'IDENTITY_MISMATCH' });
+});
+
+test('single provisioning forces Asprak and preserves the Aslab session and existing account passwords', async (t) => {
+  const previousFetch = global.fetch;
+  const previousOrigin = process.env.EXPO_PUBLIC_API_BASE_URL;
+  process.env.EXPO_PUBLIC_API_BASE_URL = 'https://backend.example.test';
+  t.after(() => {
+    global.fetch = previousFetch;
+    if (previousOrigin === undefined) delete process.env.EXPO_PUBLIC_API_BASE_URL;
+    else process.env.EXPO_PUBLIC_API_BASE_URL = previousOrigin;
+  });
+  const currentUser = { uid: 'admin', getIdToken: async () => 'fixture' };
+  const auth = { currentUser };
+  const reset = [];
+  const service = loadSource('services/aslab/labAssignmentService', {
+    '@/config/firebase': { getFirebaseAuth: () => auth },
+    '@/services/payments/paymentData': { resolvePaymentApiOrigin: (base) => base },
+    '@/services/authService': { kirimResetPassword: async (email) => { reset.push(email); } },
+  });
+  const target = { courseId: 'course', classId: 'class' };
+  const input = { nama: ' QA Asprak ', email: 'QA@EXAMPLE.TEST', nip: ' 1234 ', role: 'aslab' };
+  let outcome = 'created';
+  let requests = 0;
+  global.fetch = async (url, { headers, body }) => {
+    requests++;
+    assert.equal(url, 'https://backend.example.test/api/admin/provisioning/users');
+    assert.equal(headers.Authorization, 'Bearer fixture');
+    const rowId = 'single-asprak';
+    assert.deepEqual(JSON.parse(body), { ...target, users: [
+      { rowId, role: 'asprak', nama: 'QA Asprak', email: 'qa@example.test', nip: '1234' },
+    ] });
+    return { ok: true, json: async () => ({ results: [{ rowId, outcome, uid: 'account' }] }) };
+  };
+  for (const role of ['asprak', 'praktikan']) {
+    await assert.rejects(service.provisionSingleAsprak({ uid: 'admin', role }, target, input), /Hanya Aslab/);
+  }
+  assert.equal(requests, 0);
+  const actor = { uid: 'admin', role: 'aslab' };
+  assert.equal((await service.provisionSingleAsprak(actor, target, input)).created, true);
+  outcome = 'existing';
+  assert.equal((await service.provisionSingleAsprak(actor, target, input)).account.uid, 'account');
+  outcome = 'conflict';
+  await assert.rejects(service.provisionSingleAsprak(actor, target, input), /perlu diperiksa/);
+  assert.deepEqual(reset, ['qa@example.test']);
+  assert.equal(auth.currentUser, currentUser);
 });
 
 test('provisioning includes JSON overhead and Unicode bytes and retains confirmed chunks after failure', async (t) => {
@@ -479,6 +552,10 @@ test('T-06 & T-07: transfers class membership and lab assignments without changi
       writeBatch: () => mockBatch,
       runTransaction: async (_db, work) => work({
         ...mockBatch, get: async (ref) => ({ ref, exists: () => ref.id.endsWith('_u1') && destinationExists, data: () => {
+          if (ref.path?.includes('/membershipCoordination/')) {
+            const classId = destinationExists ? 'lab-b' : 'lab-a';
+            return { classId, memberId: classId + '_u1' };
+          }
           if (ref.path?.includes('/classes/')) return { praktikumId: 'course', aktif: true, archived: false };
           if (ref.id.endsWith('_u1')) return { uid: 'u1', classId: ref.id.slice(0, -3), active: true };
           if (ref.id === 'lab-a_asprak-1') return { classId: 'lab-a', uid: 'asprak-1', active: true };
@@ -511,6 +588,7 @@ test('T-06 & T-07: transfers class membership and lab assignments without changi
   // Transfer Praktikan Lab A -> Lab B
   operations.length = 0;
   await labAssignmentService.transferPraktikan(actorAslab, 'lab-a', 'lab-b', { uid: 'u1', nim: '123', nama: 'Andi' });
+  assert.deepEqual(operations.shift().data, { classId: 'lab-b', memberId: 'lab-b_u1' });
   assert.equal(operations.length, 2);
   assert.equal(operations[0].type, 'update');
   assert.equal(operations[0].ref.id, 'lab-a_u1');
@@ -531,6 +609,7 @@ test('T-06 & T-07: transfers class membership and lab assignments without changi
   destinationExists = true;
   operations.length = 0;
   await labAssignmentService.transferPraktikan(actorAslab, 'lab-b', 'lab-a', { uid: 'u1', nim: '123', nama: 'Andi' });
+  assert.deepEqual(operations.shift().data, { classId: 'lab-a', memberId: 'lab-a_u1' });
   assert.equal(operations[1].type, 'update');
   assert.equal(operations[1].data.active, true);
   assert.equal('createdAt' in operations[1].data, false);
@@ -730,11 +809,12 @@ test('T-09..T-12: computes dashboard metrics and filters correctly for hari, min
     { classId: 'lab-1', uid: 'm1', active: true },
     { classId: 'lab-1', uid: 'm2', active: true },
     { classId: 'lab-2', uid: 'm3', active: true },
+    { classId: 'lab-2', uid: 'm1', active: true },
   ];
 
   const fines = [
     { id: 'f1', uid: 'm1', praktikanNama: 'Andi', labId: 'lab-1', labNama: 'Lab PPK A', sessionId: 's1', sessionTopik: 'Sesi Hari Ini', sessionTanggal: '2026-11-25', amount: 10000, status: 'paid', lateMinutes: 5 },
-    { id: 'f2', uid: 'm2', praktikanNama: 'Budi', labId: 'lab-1', labNama: 'Lab PPK A', sessionId: 's1', sessionTopik: 'Sesi Hari Ini', sessionTanggal: '2026-11-25', amount: 10000, status: 'unpaid', lateMinutes: 10 },
+    { id: 'f2', uid: 'm2', praktikanNama: 'Budi', labId: 'lab-1', labNama: 'Lab PPK A', sessionId: 's1', sessionTopik: 'Sesi Hari Ini', sessionTanggal: '2026-11-25', amount: 10000, status: 'pending_payment', lateMinutes: 10 },
     { id: 'f3', uid: 'm3', praktikanNama: 'Citra', labId: 'lab-2', labNama: 'Lab PPK B', sessionId: 's2', sessionTopik: 'Sesi Kemarin', sessionTanggal: '2026-11-24', amount: 10000, status: 'paid', lateMinutes: 2 },
   ];
 
@@ -743,7 +823,7 @@ test('T-09..T-12: computes dashboard metrics and filters correctly for hari, min
     laboratories, sessions, classMembers, fines, filter: 'hari', referenceDate: refDate,
   });
   assert.equal(metricsHari.totalLabs, 2);
-  assert.equal(metricsHari.totalPraktikan, 3);
+  assert.equal(metricsHari.totalPraktikan, 4);
   assert.equal(metricsHari.ongoingSessions.length, 1);
   assert.equal(metricsHari.completedSessions.length, 0); // Yesterday's session not included
   assert.equal(metricsHari.fineTotalPaid, 10000);
@@ -767,6 +847,19 @@ test('T-09..T-12: computes dashboard metrics and filters correctly for hari, min
     laboratories, sessions, classMembers, fines, filter: 'bulan', referenceDate: refDate,
   });
   assert.equal(metricsBulan.completedSessions.length, 1); // October session excluded from November
+});
+
+test('dashboard counts three active membership documents for two students without duplicate snapshots', () => {
+  const first = { id: 'a_u1', classId: 'a', uid: 'u1', active: true };
+  const result = calculateDashboardMetrics({
+    laboratories: [], sessions: [], filter: 'semua', classMembers: [
+      first, { ...first },
+      { id: 'b_u1', classId: 'b', uid: 'u1', active: true },
+      { id: 'b_u2', classId: 'b', uid: 'u2', active: true },
+      { id: 'c_u1', classId: 'c', uid: 'u1', active: false },
+    ],
+  });
+  assert.equal(result.totalPraktikan, 3);
 });
 
 test('A-08 counts active members across scheduled classes once per laboratory', () => {

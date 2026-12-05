@@ -25,7 +25,7 @@ export function enqueuePaymentEvent(
     ...payload,
     ...(labId ? { labId } : {}),
     ...(classId ? { classId } : {}),
-    status: 'sent',
+    status: 'queued',
     createdAt: FieldValue.serverTimestamp(),
   });
   tx.create(db.doc('notificationOutbox/' + id), { ...payload, state: 'queued', nextAt: Timestamp.now() });

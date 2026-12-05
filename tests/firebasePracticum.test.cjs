@@ -14,11 +14,58 @@ const inputSesi = {
   ruang: 'Lab 3', tanggal: wibDay(1), jamMulai: '10:00', jamSelesai: '12:00',
 };
 
+test('class creation persists the only catalog course instead of a hardcoded course', async () => {
+  const { docs, service } = setup({
+    'courses/course-only': { nama: 'Praktikum Uji', kode: 'UJI', aktif: true },
+  });
+  const saved = await service.saveClassToFirestore(asisten, { nama: 'Kelas satu course' });
+  assert.equal(docs.get('classes/' + saved.id).praktikumId, 'course-only');
+});
+
+test('class creation requires a valid selection from multiple courses and rejects stale catalog choices', async () => {
+  const { docs, service } = setup({
+    'courses/one': { nama: 'Satu', kode: 'ONE', aktif: true },
+    'courses/two': { nama: 'Dua', kode: 'TWO', aktif: true },
+    'courses/inactive': { nama: 'Nonaktif', kode: 'OFF', aktif: false },
+  });
+  await assert.rejects(service.saveClassToFirestore(asisten, { nama: 'Tanpa pilihan' }), /Pilih mata kuliah/);
+  await assert.rejects(service.saveClassToFirestore(asisten, {
+    nama: 'Katalog berubah', praktikumId: 'one', expectedSingleCourse: true,
+  }), /Katalog mata kuliah sudah berubah/);
+  for (const praktikumId of ['inactive', 'praktikum-ppk', 'outside-catalog']) {
+    await assert.rejects(service.saveClassToFirestore(asisten, { nama: 'Pilihan tidak sah', praktikumId }), /tidak tersedia atau nonaktif/);
+  }
+  await assert.rejects(service.saveClassToFirestore({ ...asisten, peran: 'asprak' }, { nama: 'Di luar scope', praktikumId: 'two' }));
+  const saved = await service.saveClassToFirestore(asisten, { nama: 'Kelas dua', praktikumId: 'two' });
+  assert.equal(docs.get('classes/' + saved.id).praktikumId, 'two');
+  assert.equal(docs.get('classes/' + saved.id).praktikumKode, 'TWO');
+  docs.delete('courses/two');
+  await assert.rejects(service.saveClassToFirestore(asisten, { nama: 'Pilihan lama', praktikumId: 'two' }), /tidak tersedia/);
+  assert.equal([...docs.keys()].filter((path) => path.startsWith('classes/')).length, 1);
+});
+
+test('empty active course catalog rejects class creation without writing', async () => {
+  const { docs, service } = setup({ 'courses/inactive': { nama: 'Nonaktif', kode: 'OFF', aktif: false } });
+  await assert.rejects(service.saveClassToFirestore(asisten, { nama: 'Kelas' }), /Belum ada mata kuliah aktif/);
+  assert.equal(docs.size, 1);
+});
+
+test('class edit preserves stored course and laboratory even with a different requested course', async () => {
+  const original = { nama: 'Awal', praktikumId: 'course-old', labId: 'lab-old', praktikumKode: 'OLD', createdBy: 'creator' };
+  const { docs, service } = setup({ 'classes/existing': original });
+  const saved = await service.saveClassToFirestore(asisten, { id: 'existing', nama: 'Nama baru', praktikumId: 'other' });
+  assert.equal(saved.praktikumId, 'course-old');
+  assert.deepEqual(docs.get('classes/existing'), { ...original, nama: 'Nama baru', updatedAt: 'server-time' });
+  await assert.rejects(service.saveClassToFirestore(asisten, { id: 'missing', nama: 'Kelas hilang' }), /tidak tersedia/);
+  assert.equal(docs.size, 1);
+});
+
 function setup(initial = {}, postSchedule = async () => { throw new Error("Unexpected schedule request"); }) {
   const docs = new Map(Object.entries(initial));
   const listeners = new Map();
   const user = { uid: praktikan.id, email: 'uji@example.test', displayName: null };
   const snapshot = (ref) => ({
+    ref,
     id: ref.split('/').at(-1),
     exists: () => docs.has(ref),
     data: () => docs.get(ref),
@@ -26,7 +73,8 @@ function setup(initial = {}, postSchedule = async () => { throw new Error("Unexp
   let transactionQueue = Promise.resolve();
   const applyWrites = (pending) => {
     for (const [ref, value, merge] of pending) {
-      docs.set(ref, merge ? { ...docs.get(ref), ...value } : value);
+      if (value === undefined) docs.delete(ref);
+      else docs.set(ref, merge ? { ...docs.get(ref), ...value } : value);
     }
   };
   const firestore = {
@@ -35,10 +83,13 @@ function setup(initial = {}, postSchedule = async () => { throw new Error("Unexp
     collection: (_db, name) => name,
     where: (...params) => params,
     limit: (count) => count,
-    query: (name, filter) => ({ name, filter }),
-    getDocsFromServer: async ({ name }) => ({
-      empty: ![...docs.keys()].some((ref) => ref.startsWith(name + '/')),
-    }),
+    query: (name, ...filters) => ({ name, filter: filters[0], filters }),
+    getDocsFromServer: async (target) => {
+      const name = typeof target === 'string' ? target : target.name;
+      const matches = [...docs.keys()].filter((ref) => ref.startsWith(name + '/')
+        && (target.filters ?? []).every(([field, , value]) => docs.get(ref)[field] === value)).map(snapshot);
+      return { empty: matches.length === 0, docs: matches };
+    },
     getDoc: async (ref) => snapshot(ref),
     getDocs: async ({ name, filter }) => ({
       docs: [...docs.keys()]
@@ -59,6 +110,7 @@ function setup(initial = {}, postSchedule = async () => { throw new Error("Unexp
           get,
           set: (ref, data) => pending.push([ref, data]),
           update: (ref, data) => pending.push([ref, data, true]),
+          delete: (ref) => pending.push([ref]),
         };
         const value = await work(tx);
         applyWrites(pending);
@@ -70,7 +122,12 @@ function setup(initial = {}, postSchedule = async () => { throw new Error("Unexp
     onSnapshot: (target, ...args) => {
       const [callback] = typeof args[0] === 'function' ? args : args.slice(1);
       listeners.set(target.name ?? target, callback);
-      return () => listeners.delete(target.name ?? target);
+      const scope = target.filter?.[0] === 'classId' ? target.name + ':' + target.filter[2] : undefined;
+      if (scope) listeners.set(scope, callback);
+      return () => {
+        if (listeners.get(target.name ?? target) === callback) listeners.delete(target.name ?? target);
+        if (scope) listeners.delete(scope);
+      };
     },
   };
 
@@ -107,6 +164,15 @@ function setup(initial = {}, postSchedule = async () => { throw new Error("Unexp
   return { docs, emit, listeners, user, load, service: load('services/practicumService') };
 }
 
+test('post-commit practicum notification errors resolve as a warning', async () => {
+  const { service } = setup();
+  assert.equal(await service.isPracticumNotificationUnconfirmed(async () => ({ failedTokens: [] })), false);
+  assert.equal(await service.isPracticumNotificationUnconfirmed(async () => ({ failedTokens: ['fixture'] })), true);
+  assert.equal(await service.isPracticumNotificationUnconfirmed(async () => {
+    throw new Error('notification event request failed');
+  }), true);
+});
+
 test('assistant session listener emits empty results and waits on pending writes', () => {
   const { service, emit } = setup({ 'sessions/sesi-1': { ...inputSesi, status: 'open' } });
   const seen = [];
@@ -125,8 +191,8 @@ test('assistant session listener emits empty results and waits on pending writes
 
 test('membership requires a registered student and active class, with no self-enrollment', async () => {
   const { docs, service } = setup({
-    'classes/kelas-a': { archived: false },
-    'classes/kelas-b': { archived: true },
+    'classes/kelas-a': { archived: false, praktikumId: 'course-a' },
+    'classes/kelas-b': { archived: true, praktikumId: 'course-a' },
     'users/auth-praktikan': { uid: praktikan.id, role: 'praktikan' },
   });
   const input = { id: praktikan.id, nama: praktikan.nama, kelasId: 'kelas-a' };
@@ -316,6 +382,55 @@ test('session creation resolves a schedule pinned to the class laboratory in man
   assert.equal(docs.get('sessions/' + saved.id).ruang, inputSesi.ruang);
 });
 
+test('session creation resolves the exact WIB slot among schedules for the same class and lab', async () => {
+  const base = { classId: 'kelas-a', labId: 'lab-a', jamMulai: '10:00', jamSelesai: '12:00' };
+  const wednesday = Array.from({ length: 7 }, (_, i) => wibDay(i + 1))
+    .find((day) => new Date(day + 'T00:00:00Z').getUTCDay() === 3);
+  const { docs, service } = setup({
+    'classes/kelas-a': { praktikumId: 'praktikum-ppk', labId: 'lab-a' },
+    'laboratories/lab-a': { courseId: 'praktikum-ppk', aktif: true },
+    'schedules/sunday': { ...base, hari: 'Minggu', jamMulai: '09:00', jamSelesai: '10:00' },
+    'schedules/wednesday-other-time': { ...base, hari: 'Rabu', jamMulai: '13:00', jamSelesai: '15:00' },
+    'schedules/wednesday': { ...base, hari: 'Rabu' },
+    'schedules/archived': { ...base, hari: 'Rabu', archived: true },
+  });
+  const input = { ...inputSesi, scheduleId: undefined, labId: 'lab-a', tanggal: wednesday };
+  const saved = await service.saveSessionToFirestore(asisten, input);
+  assert.equal(docs.get('sessions/' + saved.id).scheduleId, 'wednesday');
+  const replacement = { ...input, jamMulai: '11:00' };
+  await assert.rejects(service.saveSessionToFirestore(asisten, replacement), (error) => {
+    assert.ok(error instanceof service.SessionScheduleChoiceRequired);
+    assert.deepEqual(error.schedules.map(({ id }) => id).sort(), ['sunday', 'wednesday', 'wednesday-other-time']);
+    return true;
+  });
+  await assert.rejects(service.saveSessionToFirestore(asisten, { ...input, scheduleId: 'sunday' }), /slot reguler/);
+  await assert.rejects(service.saveSessionToFirestore(asisten, { ...replacement, scheduleId: 'archived' }), /jadwal harus aktif/i);
+  docs.set('schedules/duplicate', { ...base, hari: 'Rabu' });
+  await assert.rejects(service.saveSessionToFirestore(asisten, input), /lebih dari satu jadwal/i);
+  assert.equal([...docs.keys()].filter((key) => key.startsWith('sessions/')).length, 1);
+  const selected = await service.saveSessionToFirestore(asisten, { ...replacement, scheduleId: 'sunday' });
+  assert.equal(docs.get('sessions/' + selected.id).scheduleId, 'sunday');
+  await service.saveSessionToFirestore(asisten, { ...replacement, id: selected.id, topik: 'Koreksi topik' });
+  assert.equal(docs.get('sessions/' + selected.id).scheduleId, 'sunday');
+});
+
+test('replacement session uses the sole eligible schedule and rejects foreign references', async () => {
+  const { docs, service } = setup({
+    'classes/kelas-a': { praktikumId: 'praktikum-ppk', labId: 'lab-a' },
+    'laboratories/lab-a': { courseId: 'praktikum-ppk', aktif: true },
+    'laboratories/lab-b': { courseId: 'praktikum-ppk', aktif: true },
+    'schedules/regular': { classId: 'kelas-a', labId: 'lab-a', hari: 'Senin', jamMulai: '08:00', jamSelesai: '09:00' },
+    'schedules/foreign': { classId: 'kelas-b', labId: 'lab-a' },
+    'schedules/wrong-lab': { classId: 'kelas-a', labId: 'lab-b' },
+  });
+  const input = { ...inputSesi, scheduleId: undefined, labId: 'lab-a' };
+  const result = await service.saveSessionToFirestore(asisten, input);
+  assert.equal(docs.get('sessions/' + result.id).scheduleId, 'regular');
+  for (const scheduleId of ['foreign', 'wrong-lab']) {
+    await assert.rejects(service.saveSessionToFirestore(asisten, { ...input, scheduleId }), /jadwal harus aktif/i);
+  }
+});
+
 test('schedule and session CRUD persist and map labId and geofence snapshot metadata', async () => {
   const { docs, service, emit } = setup({
     'classes/kelas-a': { archived: false, praktikumId: 'praktikum-ppk', labId: 'lab-bd' },
@@ -417,27 +532,69 @@ test('a legacy schedule selected by ID resolves its verified class lab without t
   assert.equal(saved.labId, 'physical-lab');
   assert.equal(saved.scheduleId, 'jadwal-a');
   delete docs.get('classes/kelas-a').labId;
-  await assert.rejects(service.saveSessionToFirestore(actor, inputSesi), /laboratorium.*jadwal aktif/);
+  await assert.rejects(service.saveSessionToFirestore(actor, inputSesi), /jadwal.*laboratorium/i);
 });
 
-test('praktikan listener enforces single canonical class when duplicate active memberships exist', () => {
+test('praktikan listener emits both active canonical memberships across courses without duplicate class IDs', () => {
   const refA = 'classMembers/kelas-a_auth-praktikan';
   const refC = 'classMembers/kelas-c_auth-praktikan';
-  const { service, emit } = setup({
+  const { service, docs, emit, listeners } = setup({
     [refC]: { uid: praktikan.id, classId: 'kelas-c', active: true, nama: 'Rey' },
     [refA]: { uid: praktikan.id, classId: 'kelas-a', active: true, nama: 'Rey' },
+    'classes/kelas-a': { praktikumId: 'course-a' },
+    'classes/kelas-c': { praktikumId: 'course-c' },
+    'classMembers/legacy': { uid: praktikan.id, classId: 'legacy', active: true },
+    'schedules/a1': { classId: 'kelas-a', labId: 'lab-a' },
+    'schedules/a2': { classId: 'kelas-a', labId: 'lab-b' },
+    'schedules/c1': { classId: 'kelas-c', labId: 'lab-a' },
+    'sessions/a1': { classId: 'kelas-a', labId: 'lab-a' },
+    'sessions/a2': { classId: 'kelas-a', labId: 'lab-b' },
+    'sessions/c1': { classId: 'kelas-c', labId: 'lab-a' },
   });
   const membersSeen = [];
+  const schedulesSeen = [];
+  const sessionsSeen = [];
   const noop = () => {};
   service.subscribePracticumRealtime(praktikan, {
     onMembers: (members) => membersSeen.push(members),
     onClasses: noop,
-    onSchedules: noop,
-    onSessions: noop,
+    onSchedules: (records) => schedulesSeen.push(records.map(({ id }) => id)),
+    onSessions: (records) => sessionsSeen.push(records.map(({ id }) => id)),
   });
+  emit('classMembers', [refC, refA, 'classMembers/legacy', refA]);
+  assert.deepEqual(membersSeen.at(-1).map((member) => member.kelasId), ['kelas-a', 'kelas-c']);
+  for (const collection of ['schedules', 'sessions']) {
+    emit(collection + ':kelas-a', [collection + '/a1', collection + '/a2']);
+    emit(collection + ':kelas-c', [collection + '/c1']);
+  }
+  assert.deepEqual(schedulesSeen.at(-1), ['a1', 'a2', 'c1']);
+  assert.deepEqual(sessionsSeen.at(-1), ['a1', 'a2', 'c1']);
+  const retained = listeners.get('sessions:kelas-c');
+  docs.set(refA, { ...docs.get(refA), active: false });
   emit('classMembers', [refC, refA]);
-  assert.equal(membersSeen.at(-1).length, 1);
-  assert.equal(membersSeen.at(-1)[0].kelasId, 'kelas-a');
+  assert.equal(listeners.get('sessions:kelas-c'), retained);
+  assert.equal(listeners.has('sessions:kelas-a'), false);
+  assert.deepEqual(sessionsSeen.at(-1), ['c1']);
+});
+
+test('offline membership backfill is idempotent and does not choose a conflicting member', () => {
+  const { planMembershipCoordination } = require('../scripts/plan-membership-coordination.cjs');
+  const snapshot = {
+    classes: { first: { praktikumId: 'a_b' }, second: { praktikumId: 'b' }, parallel: { praktikumId: 'b' } },
+    members: {
+      first_u: { uid: 'u', classId: 'first', active: true },
+      second_u_a: { uid: 'u_a', classId: 'second', active: true },
+    },
+  };
+  const plan = planMembershipCoordination(snapshot);
+  assert.deepEqual(plan.writes.map(({ path }) => path).sort(), ['membershipCoordination/u/courses/a_b', 'membershipCoordination/u_a/courses/b']);
+  const coordinates = Object.fromEntries(plan.writes.map(({ path, data }) => [path, data]));
+  assert.deepEqual(planMembershipCoordination({ ...snapshot, coordinates }), { writes: [], blockers: [], readyForCutover: true });
+  snapshot.members.parallel_u_a = { uid: 'u_a', classId: 'parallel', active: true };
+  const conflict = planMembershipCoordination({ ...snapshot, coordinates });
+  assert.equal(conflict.readyForCutover, false);
+  assert.deepEqual(conflict.writes, []);
+  assert.deepEqual(conflict.blockers[0].memberIds, ['parallel_u_a', 'second_u_a']);
 });
 
 test('cleanup-firestore script plans dummy archival and single-class deduplication cleanly', () => {

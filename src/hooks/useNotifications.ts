@@ -362,13 +362,13 @@ export function NotificationProvider({ children }: PropsWithChildren) {
           // tampilkan notifikasi lokal sekali saja tanpa duplikasi.
           if (
             !receivedNotificationIdsRef.current.has(item.id) &&
-            item.status !== 'delivered'
+            item.status !== 'delivered' && item.status !== 'provider_accepted'
           ) {
             receivedNotificationIdsRef.current.add(item.id);
             presentLocalNotification({
               title: item.title,
               body: item.body,
-              data: { ...item.data, notificationId: item.id },
+              data: { ...item.data, recipientUid: activeUid, notificationId: item.id },
             }).catch(() => {});
           }
         }

@@ -14,7 +14,8 @@ export type NotificationScreenTarget =
   | 'denda'
   | 'pembayaran';
 
-export type NotificationDeliveryStatus = 'sent' | 'delivered' | 'failed';
+export type NotificationDeliveryStatus =
+  'queued' | 'submitted' | 'accepted' | 'provider_accepted' | 'unverified' | 'sent' | 'delivered' | 'failed';
 
 export type DevicePlatform = 'android' | 'ios' | 'web';
 
@@ -27,6 +28,7 @@ export type NotificationPermissionStatus =
 export interface NotificationDataPayload {
   type: NotificationEventType;
   screen: NotificationScreenTarget;
+  recipientUid?: string;
   sessionId?: string;
   classId?: string;
   scheduleId?: string;

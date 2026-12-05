@@ -1,6 +1,99 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { firebaseProvisioningStore, provisionUsers } from '../src/provisioning.ts';
+import { randomUUID } from 'node:crypto';
+import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
+import { createApp } from '../src/app.ts';
+import { firebaseProvisioningStore, provisionUsers, registerProvisioning } from '../src/provisioning.ts';
+
+test('single Asprak provisioning through the authenticated emulator API', {
+  skip: !process.env.PPK_PROVISIONING_EMULATOR,
+}, async (t) => {
+  const projectId = 'demo-ppk-rules';
+  const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  assert.match(authHost ?? '', /^127\.0\.0\.1:\d+$/);
+  assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', /^127\.0\.0\.1:\d+$/);
+  assert.equal(process.env.GCLOUD_PROJECT, projectId);
+  const suffix = randomUUID().slice(0, 8);
+  const app = initializeApp({ projectId }, suffix);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+  t.after(() => deleteApp(app));
+  const courseId = 'provision-course-' + suffix;
+  const classId = 'provision-class-' + suffix;
+  await db.doc('courses/' + courseId).set({ aktif: true });
+  await db.doc('classes/' + classId).set({ aktif: true, praktikumId: courseId });
+  const signIn = async (email, password) => {
+    const response = await fetch('http://' + authHost + '/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, password, returnSecureToken: true }),
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).idToken;
+  };
+  const password = randomUUID();
+  async function fixture(role) {
+    const email = role + '-' + suffix + '@example.test';
+    const { uid } = await auth.createUser({ email, password });
+    await db.doc('users/' + uid).set({ uid, email, role, ...(role === 'asprak' ? { nip: 'existing-' + suffix } : {}) });
+    return { email, uid, token: await signIn(email, password) };
+  }
+  const [aslab, asprak, praktikan] = await Promise.all(['aslab', 'asprak', 'praktikan'].map(fixture));
+  // The real middleware keeps its signed-token shape. Only this injected test adapter
+  // exchanges a synthetic envelope for a token issued by the local Auth emulator.
+  const emulatorTokens = new Map();
+  const envelope = (token) => {
+    const testToken = `fixture.${randomUUID()}.signature`;
+    emulatorTokens.set(testToken, token);
+    return testToken;
+  };
+  const identity = {
+    async verifyIdToken(token) {
+      const emulatorToken = emulatorTokens.get(token);
+      return emulatorToken ? auth.verifyIdToken(emulatorToken, true) : null;
+    },
+    readUserProfile: async (uid) => (await db.doc('users/' + uid).get()).data(),
+  };
+  const server = createApp((router) => registerProvisioning(router, identity, firebaseProvisioningStore(auth, db), true))
+    .listen(0, '127.0.0.1');
+  await new Promise((resolve, reject) => server.once('listening', resolve).once('error', reject));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const row = { rowId: 'single', role: 'asprak', nama: 'QA Asprak', email: 'new-' + suffix + '@example.test', nip: 'new-' + suffix };
+  const post = (token, users) => fetch('http://127.0.0.1:' + server.address().port + '/api/admin/provisioning/users', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
+    body: JSON.stringify({ courseId, classId, users }),
+  });
+  assert.equal((await post(aslab.token, [row])).status, 401);
+  for (const actor of [asprak, praktikan]) {
+    assert.equal((await post(envelope(actor.token), [row])).status, 403);
+  }
+  const aslabToken = envelope(aslab.token);
+  const submit = async (...rows) => {
+    const response = await post(aslabToken, rows);
+    assert.equal(response.status, 200);
+    return (await response.json()).results;
+  };
+  const [created] = await submit(row);
+  assert.equal(created.outcome, 'created');
+  const account = await auth.getUserByEmail(row.email);
+  assert.equal(account.uid, created.uid);
+  assert.equal(account.disabled, false);
+  const profile = (await db.doc('users/' + created.uid).get()).data();
+  assert.equal(profile.uid, account.uid);
+  assert.equal(profile.role, 'asprak');
+  assert.equal(profile.nip, row.nip);
+  assert.deepEqual(await submit(row), [{ rowId: row.rowId, outcome: 'existing', uid: created.uid }]);
+  const conflicts = await submit({ ...row, nip: 'different' }, { ...row, rowId: 'other', email: 'other-' + suffix + '@example.test' });
+  assert.deepEqual(conflicts.map(({ outcome }) => outcome), ['conflict', 'conflict']);
+  const [existing] = await submit({ ...row, email: asprak.email, nip: 'existing-' + suffix });
+  assert.equal(existing.uid, asprak.uid);
+  assert.equal(existing.outcome, 'existing');
+  assert.equal((await auth.verifyIdToken(await signIn(asprak.email, password))).uid, asprak.uid);
+  assert.equal((await auth.verifyIdToken(aslab.token, true)).uid, aslab.uid);
+});
 
 test('uses Auth UID, reports conflicting rows and resumes a partial creation', async () => {
   const row = { role: 'praktikan', rowId: 'a', nama: 'Test Account', email: 'TEST@example.test', nim: '1234' };
@@ -37,9 +130,10 @@ test('uses Auth UID, reports conflicting rows and resumes a partial creation', a
   assert.equal(account, undefined);
   const first = await provisionUsers(actor, request, adapter, true);
   assert.deepEqual(first.map((result) => result.outcome), ['error', 'conflict']);
+  assert.equal(first[0].code, 'PROVISIONING_PROFILE_UNCONFIRMED');
   assert.equal(account.disabled, true);
   const incomplete = await provisionUsers(actor, { ...request, users: [row] }, adapter, true);
-  assert.deepEqual(incomplete, [{ rowId: 'a', outcome: 'error', code: 'PROVISIONING_RETRY' }]);
+  assert.deepEqual(incomplete, [{ rowId: 'a', outcome: 'error', code: 'PROVISIONING_ACTIVATION_UNCONFIRMED' }]);
   assert.equal(account.disabled, true);
   assert.equal(profile.provisioningActivationPending, true);
   const retry = await provisionUsers(actor, { ...request, users: [row] }, adapter, true);

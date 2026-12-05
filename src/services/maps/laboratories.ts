@@ -89,6 +89,15 @@ export function readLaboratory(id: string, data: unknown): Laboratory | null {
   return validateLaboratory(laboratory) ? null : laboratory;
 }
 
+export function resolveScheduleRoom(
+  schedule: { labId?: string; ruang: string; archived?: boolean },
+  laboratories: readonly Pick<Laboratory, 'id' | 'nama' | 'aktif'>[],
+): string {
+  return (!schedule.archived && schedule.labId
+    ? laboratories.find((lab) => lab.id === schedule.labId && lab.aktif)?.nama
+    : undefined) ?? schedule.ruang;
+}
+
 export function activeLaboratories(laboratories: readonly Laboratory[], courseId?: string): Laboratory[] {
   return laboratories.filter((laboratory) => laboratory.aktif && (courseId === undefined || laboratory.courseId === courseId));
 }

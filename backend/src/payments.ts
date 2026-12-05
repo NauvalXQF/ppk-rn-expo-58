@@ -21,8 +21,16 @@ function terminalFailure(data: ProviderStatus) {
 }
 
 function assertProviderMatch(data: ProviderStatus, orderId: string, amount: number) {
-  if (data.orderId !== orderId || data.amount !== amount) throw new HttpError('PAYMENT_CONFLICT');
+  if (data.orderId !== orderId || !Number.isSafeInteger(amount) || amount <= 0 || data.amount !== amount
+    || data.currency !== 'IDR'
+    || !data.transactionId || data.transactionId.length > 128 || data.transactionId.trim() !== data.transactionId) {
+    throw new HttpError('PAYMENT_CONFLICT');
+  }
 }
+
+type StatusEvidence =
+  | { source: 'signed_webhook'; historical: boolean; allowRelease: boolean }
+  | { source: 'verified_provider_get'; uid: string; fineId: string; leaseId?: string };
 
 function metadata(value: unknown) { return typeof value === 'string' ? value : ''; }
 
@@ -101,11 +109,13 @@ export function paymentEngine(db: Firestore, gateway: Gateway, secret: string) {
         ? await gateway.status(order.orderId, order.priorTransactionId) : null);
       if (existing) {
         assertProviderMatch(existing, order.orderId, order.amount);
-        // Leave successful outcomes for authenticated webhook verification.
+        // Checkout recovery does not return a new Snap checkout for an existing settlement.
         if (mapProviderStatus(existing) !== 'success') {
           const ref = db.doc('payments/' + order.orderId);
           const known = (await ref.get()).data();
-          if (known && known.leaseId === order.leaseId) await applyStatus(existing, known.revision, false, order.leaseId);
+          if (known && known.leaseId === order.leaseId) {
+            await applyStatus(existing, known.revision, { source: 'verified_provider_get', uid, fineId, leaseId: order.leaseId });
+          }
         }
         throw new HttpError('PAYMENT_INITIALIZING');
       }
@@ -127,18 +137,29 @@ export function paymentEngine(db: Firestore, gateway: Gateway, secret: string) {
     return { orderId: order.orderId, ...checkout };
   }
 
-  async function applyStatus(data: ProviderStatus, revision: number, signed: boolean, leaseId?: string,
-    historical = false, allowRelease = true) {
+  async function applyStatus(data: ProviderStatus, revision: number, evidence: StatusEvidence) {
+    const leaseId = evidence.source === 'verified_provider_get' ? evidence.leaseId : undefined;
+    const historical = evidence.source === 'signed_webhook' && evidence.historical;
+    const allowRelease = evidence.source === 'verified_provider_get' || evidence.allowRelease;
     const orderRef = db.doc('payments/' + data.orderId);
     await db.runTransaction(async (tx) => {
       const order = (await tx.get(orderRef)).data();
       if (!order) throw new HttpError('NOT_FOUND');
       assertProviderMatch(data, data.orderId, order.grossAmount);
-      if (order.revision !== revision || (leaseId && order.leaseId !== leaseId)) throw new HttpError('PAYMENT_UNAVAILABLE');
+      if (order.orderId !== data.orderId || !docId(order.fineId) || !docId(order.sessionId) || !docId(order.uid)
+        || (evidence.source === 'verified_provider_get' && (order.uid !== evidence.uid || order.fineId !== evidence.fineId))) {
+        throw new HttpError('PAYMENT_CONFLICT');
+      }
       const fineRef = db.doc('fines/' + order.fineId);
       const fine = (await tx.get(fineRef)).data();
       const status = mapProviderStatus(data);
       const isLatest = fine?.latestOrderId === data.orderId;
+      const sameSettlement = status === 'success' && !historical && order.status === 'success'
+        && order.midtransTransactionId === data.transactionId && isLatest && fine?.status === 'paid'
+        && fine.uid === order.uid && fine.amount === order.grossAmount && fine.sessionId === order.sessionId;
+      if (sameSettlement) return;
+      if (!Number.isSafeInteger(revision) || revision < 0 || order.revision !== revision
+        || (leaseId && order.leaseId !== leaseId)) throw new HttpError('PAYMENT_UNAVAILABLE');
       const now = Date.now();
       const checkout = terminalFailure(data) ? await tx.get(db.doc('paymentCheckouts/' + data.orderId)) : undefined;
       // A missing checkout never left the API, which persists the token before returning it.
@@ -149,7 +170,7 @@ export function paymentEngine(db: Firestore, gateway: Gateway, secret: string) {
       const reversal = alreadySuccessful && order.midtransTransactionId === data.transactionId
         && (data.status === 'deny' || data.status === 'cancel');
       if (alreadySuccessful && !reversal && status !== 'anomaly'
-        && (status !== 'success' || order.midtransTransactionId === data.transactionId)) return;
+        && status !== 'success') return;
       const excused = (status === 'success' || canRetry) && await approvedLeaveExists(tx, db, order.sessionId, order.uid);
       let waiverProven = false;
       if (canRetry && excused) {
@@ -160,8 +181,10 @@ export function paymentEngine(db: Firestore, gateway: Gateway, secret: string) {
         waiverProven = docId(classId) && isApprovedLeaveForSession(leaveSnapshot.data(), order.sessionId, order.uid, classId);
       }
       const anomaly = reversal || status === 'anomaly' || !fine || fine.uid !== order.uid || fine.amount !== order.grossAmount
+        || fine.sessionId !== order.sessionId
         || (status === 'success' && (excused || historical || !isLatest || fine.status === 'waived' || fine.status === 'paid'
-          || fine.reconciliationRequired || alreadySuccessful));
+          || fine.reconciliationRequired || alreadySuccessful || !['pending', 'failed'].includes(order.status)
+          || (order.midtransTransactionId != null && order.midtransTransactionId !== data.transactionId)));
       if (anomaly) {
         tx.set(db.doc('paymentReconciliation/' + data.orderId), {
           orderId: data.orderId, fineId: order.fineId, providerStatus: data.status,
@@ -171,21 +194,21 @@ export function paymentEngine(db: Firestore, gateway: Gateway, secret: string) {
         if (fine && fine.uid === order.uid && fine.reconciliationRequired !== true) tx.update(fineRef, { reconciliationRequired: true });
         return;
       }
-      if (order.reconciliationRequired || fine.reconciliationRequired || (!signed && status === 'success')) return;
+      if (order.reconciliationRequired || fine.reconciliationRequired) return;
       if (!isLatest || (fine.status !== 'pending_payment' && fine.status !== 'unpaid')) return;
       if (order.retryable && status !== 'success') return;
       if (order.status === status && order.midtransTransactionId === data.transactionId
         && order.midtransTransactionStatus === data.status && order.retryable === (canRetry && !waiverProven) && !leaseId) return;
 
       const event = status === 'success' ? 'payment_success' : status === 'failed' ? 'payment_failed' : null;
-      const eventExists = event
+      const eventExists = event === 'payment_failed'
         ? (await tx.get(db.doc('notifications/' + paymentEventId(event, order.fineId, data.orderId)))).exists : false;
       tx.update(orderRef, { status, retryable: canRetry && !waiverProven, revision: revision + 1,
         midtransTransactionId: data.transactionId, midtransTransactionStatus: data.status,
         paymentType: data.paymentType, transactionTime: data.transactionTime,
         ...(leaseId || status === 'success' || !(order.leaseUntil > now) ? { leaseId: null, leaseUntil: 0 } : {}),
         updatedAt: FieldValue.serverTimestamp(),
-        ...(status === 'success' ? { settledAt: FieldValue.serverTimestamp() } : {}) });
+        ...(status === 'success' ? { settledAt: FieldValue.serverTimestamp(), settlementSource: evidence.source } : {}) });
       if (status === 'success') {
         tx.update(fineRef, { status: 'paid', paidAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
       } else if (canRetry) {
@@ -212,7 +235,7 @@ export function paymentEngine(db: Firestore, gateway: Gateway, secret: string) {
     const status = mapProviderStatus(authoritative);
     if (historical && status !== 'success' && status !== 'anomaly'
       && !(order.status === 'success' && order.midtransTransactionId === input.transactionId)) return;
-    await applyStatus(authoritative, order.revision, true, undefined, historical, latest !== null);
+    await applyStatus(authoritative, order.revision, { source: 'signed_webhook', historical, allowRelease: latest !== null });
   }
 
   async function check(uid: string, fineId: string) {
@@ -221,11 +244,11 @@ export function paymentEngine(db: Firestore, gateway: Gateway, secret: string) {
     if (fine.status !== 'pending_payment' || fine.reconciliationRequired || !docId(fine.latestOrderId)) return;
     const orderId = fine.latestOrderId;
     const order = (await db.doc('payments/' + orderId).get()).data();
-    if (!order || order.uid !== uid || order.fineId !== fineId) throw new HttpError('PAYMENT_CONFLICT');
+    if (!order || order.uid !== uid || order.fineId !== fineId || order.orderId !== orderId) throw new HttpError('PAYMENT_CONFLICT');
     const latest = await gateway.status(orderId);
     if (!latest) return;
     assertProviderMatch(latest, orderId, order.grossAmount);
-    if (mapProviderStatus(latest) !== 'success') await applyStatus(latest, order.revision, false);
+    await applyStatus(latest, order.revision, { source: 'verified_provider_get', uid, fineId });
   }
 
   return { create, webhook, check };

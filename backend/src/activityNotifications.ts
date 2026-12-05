@@ -38,7 +38,10 @@ export function registerActivityNotifications(api: Router, identity: FirebaseIde
       }
       const recipients = leave ? [leave.uid as string] : [...new Set((await tx.get(
         db.collection('classMembers').where('classId', '==', classId).where('active', '==', true),
-      )).docs.map((row) => row.get('uid')).filter(isDocumentId))];
+      )).docs.flatMap((row) => {
+        const uid = row.get('uid');
+        return isDocumentId(uid) && row.id === `${classId}_${uid}` ? [uid] : [];
+      }))];
       const version = type === 'session_opened' ? record.openedAt : type === 'schedule_changed' ? snap.updateTime : record.reviewedAt;
       if (!(version instanceof Timestamp)) throw new HttpError('INVALID_INPUT');
       const auditRefs = recipients.map((uid) => db.doc('notifications/' + type + '_'
@@ -60,7 +63,7 @@ export function registerActivityNotifications(api: Router, identity: FirebaseIde
               : { screen: type === 'session_opened' ? 'presensi' : 'sesi', sessionId: eventRef.id }),
         };
         const payload = { recipientUid, type, title, body, data, classId, labId };
-        tx.create(ref, { ...payload, status: 'sent', createdAt: FieldValue.serverTimestamp() });
+        tx.create(ref, { ...payload, status: 'queued', createdAt: FieldValue.serverTimestamp() });
         tx.create(db.doc(`notificationOutbox/${ref.id}`), { ...payload, state: 'queued', nextAt: Timestamp.now() });
         queued++;
       }

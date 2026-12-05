@@ -88,7 +88,7 @@ export function PraktikanLeaveHistory({
         <View style={styles.list}>
           {requests.map((item) => {
             const canRetryAi =
-              item.aiClassification.status === 'failed' &&
+              (item.aiClassification.status === 'failed' || item.aiClassification.status === 'pending') &&
               item.status === 'pending' &&
               actor.uid === item.uid;
             const isRetrying = retryingId === item.id;

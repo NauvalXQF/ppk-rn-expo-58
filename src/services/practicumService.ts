@@ -3,11 +3,11 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   runTransaction,
   serverTimestamp,
-  setDoc,
   updateDoc,
   where,
   type Firestore,
@@ -19,9 +19,10 @@ import {
   getFirebaseDb,
   hasConfiguredFirebaseApp,
 } from '@/config/firebaseApp';
+import { assertNoParallelMembership, buildClassMemberId, listActiveMemberships, prepareMembershipCoordination } from '@/services/classMembership';
 import { postSchedule } from '@/services/scheduleApi';
-import { isCourseId } from '@/services/maps/laboratories';
-import { validateSessionStart } from '@/utils/date';
+import { isCourseId, readLaboratoryCourse } from '@/services/maps/laboratories';
+import { parseWibDateTimeMs, validateSessionStart, WIB_TIME_ZONE } from '@/utils/date';
 import {
   DEFAULT_GRACE_PERIOD_MINUTES,
   DEFAULT_LATE_FINE_AMOUNT,
@@ -58,9 +59,7 @@ export function getDb(): Firestore | null {
  * Konvensi ID deterministik classMembers sesuai docs/sprint-2/data-model.md:
  * {classId}_{uid}
  */
-export function buildClassMemberId(classId: string, uid: string): string {
-  return `${classId.trim()}_${uid.trim()}`;
-}
+export { buildClassMemberId };
 
 /**
  * Konvensi ID deterministik classAssignments:
@@ -228,9 +227,30 @@ export const DEFAULT_SCHEDULES: Jadwal[] = [
 // 1. CRUD KELAS PRAKTIKUM
 // ========================
 
+export function resolveClassCourseId(available: readonly string[], requested?: string): string {
+  const candidate = requested?.trim();
+  if (candidate) {
+    if (!available.includes(candidate)) throw new Error('Mata kuliah yang dipilih tidak tersedia atau nonaktif.');
+    return candidate;
+  }
+  if (available.length === 1) return available[0];
+  if (available.length === 0) throw new Error('Belum ada mata kuliah aktif yang dapat dipakai untuk membuat kelas.');
+  throw new Error('Pilih mata kuliah untuk kelas baru.');
+}
+
+export function subscribeClassCourseIds(
+  onChange: (courseIds: string[]) => void,
+  onError: (error: Error) => void,
+) {
+  return onSnapshot(collection(getFirebaseDb(), 'courses'), { includeMetadataChanges: true }, (snapshot) => {
+    if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
+    onChange(snapshot.docs.flatMap((item) => readLaboratoryCourse(item.id, item.data())?.aktif ? [item.id] : []));
+  }, onError);
+}
+
 export async function saveClassToFirestore(
   actor: Pengguna | null,
-  input: { id?: string; nama: string; praktikumId?: string; asistenId?: string },
+  input: { id?: string; nama: string; praktikumId?: string; asistenId?: string; expectedSingleCourse?: boolean },
 ): Promise<Kelas> {
   assertCanManageClassesAndMembers(actor);
   const nama = input.nama.trim();
@@ -240,28 +260,53 @@ export async function saveClassToFirestore(
   const id =
     input.id?.trim() ||
     `kelas-${nama.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`;
-  const praktikumId = input.praktikumId?.trim() || 'praktikum-ppk';
   const asistenId = input.asistenId?.trim() || actor.id;
 
-  const kelas: Kelas = { id, nama, praktikumId, asistenId };
   const db = getDb();
-  if (db) {
-    await setDoc(
-      doc(db, 'classes', id),
+  if (!db) {
+    const praktikumId = input.praktikumId?.trim();
+    if (!praktikumId || !isCourseId(praktikumId)) throw new Error('Pilih mata kuliah yang valid.');
+    return { id, nama, praktikumId, asistenId };
+  }
+
+  const ref = doc(db, 'classes', id);
+  if (isUpdate) {
+    return runTransaction(db, async (tx) => {
+      const data = (await tx.get(ref)).data();
+      if (typeof data?.praktikumId !== 'string' || !isCourseId(data.praktikumId)) {
+        throw new Error('Kelas atau mata kuliah kelas tidak tersedia.');
+      }
+      tx.update(ref, { nama, updatedAt: serverTimestamp() });
+      return { id, nama, praktikumId: data.praktikumId, asistenId };
+    });
+  }
+  const snapshot = await getDocsFromServer(collection(db, 'courses'));
+  const courses = snapshot.docs.flatMap((item) => {
+    const course = readLaboratoryCourse(item.id, item.data());
+    return course?.aktif ? [course] : [];
+  });
+  if (input.expectedSingleCourse && (courses.length !== 1 || courses[0].id !== input.praktikumId)) {
+    throw new Error('Katalog mata kuliah sudah berubah. Periksa pilihan sebelum menyimpan kelas.');
+  }
+  const praktikumId = resolveClassCourseId(courses.map((course) => course.id), input.praktikumId);
+  await runTransaction(db, async (tx) => {
+    const course = readLaboratoryCourse(praktikumId, (await tx.get(doc(db, 'courses', praktikumId))).data());
+    if (!course?.aktif) throw new Error('Mata kuliah yang dipilih tidak tersedia atau nonaktif.');
+    tx.set(
+      ref,
       {
         nama,
         praktikumId,
-        praktikumNama: 'Praktikum Pemrograman Komputer',
-        praktikumKode: 'PPK',
+        praktikumNama: course.nama,
+        praktikumKode: course.kode,
         archived: false,
         createdBy: actor.id,
-        ...(isUpdate ? {} : { createdAt: serverTimestamp() }),
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       },
-      { merge: true },
     );
-  }
-  return kelas;
+  });
+  return { id, nama, praktikumId, asistenId };
 }
 
 export async function deleteClassFromFirestore(
@@ -283,11 +328,6 @@ export async function deleteClassFromFirestore(
 // =======================================
 // 2. CRUD PESERTA & KEANGGOTAAN KELAS
 // =======================================
-
-function resolvePraktikumId(data?: Record<string, unknown>): string {
-  const raw = data?.praktikumId;
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : 'praktikum-ppk';
-}
 
 export async function saveClassMemberToFirestore(
   actor: Pengguna | null,
@@ -316,41 +356,7 @@ export async function saveClassMemberToFirestore(
   const db = getDb();
   if (!db) throw new Error('Firebase belum dikonfigurasi untuk mengelola peserta.');
 
-  const targetClassSnap = await getDoc(doc(db, 'classes', kelasId));
-  if (!targetClassSnap.exists() || targetClassSnap.data().archived === true) {
-    throw new Error('Pilih kelas yang tersedia dan aktif.');
-  }
-  const targetPraktikumId = resolvePraktikumId(targetClassSnap.data());
-
-  const activeMembershipsSnap = await getDocs(
-    query(
-      collection(db, 'classMembers'),
-      where('uid', '==', uid),
-      where('active', '==', true),
-    ),
-  );
-  const otherClassIds = Array.from(
-    new Set(
-      activeMembershipsSnap.docs
-        .map((d) => d.data())
-        .filter((data) => data.active === true && typeof data.classId === 'string' && data.classId !== kelasId)
-        .map((data) => String(data.classId)),
-    ),
-  );
-
-  if (otherClassIds.length > 0) {
-    const otherClassSnaps = await Promise.all(
-      otherClassIds.map((otherId) => getDoc(doc(db, 'classes', otherId))),
-    );
-    const hasSamePraktikumConflict = otherClassSnaps.some(
-      (snap) => snap.exists() && resolvePraktikumId(snap.data()) === targetPraktikumId,
-    );
-    if (hasSamePraktikumConflict) {
-      throw new Error(
-        'Praktikan sudah terdaftar di kelas lain pada mata kuliah praktikum ini. Hanya boleh mengambil 1 kelas paralel per praktikum.',
-      );
-    }
-  }
+  const candidates = await listActiveMemberships(db, uid);
 
   await runTransaction(db, async (tx) => {
     const ref = doc(db, 'classMembers', memberId);
@@ -362,9 +368,16 @@ export async function saveClassMemberToFirestore(
     if (profil.data()?.role !== 'praktikan' || profil.data()?.uid !== uid) {
       throw new Error('UID harus cocok dengan profil akun praktikan terdaftar.');
     }
-    if (!kelas.exists() || kelas.data().archived === true) {
+    const target = kelas.data();
+    if (!target || target.archived === true || target.aktif === false
+      || typeof target.praktikumId !== 'string' || !isCourseId(target.praktikumId)) {
       throw new Error('Pilih kelas yang tersedia dan aktif.');
     }
+    await assertNoParallelMembership(db, tx, candidates, uid, target.praktikumId, memberId);
+    const pointer = { memberId, classId: kelasId };
+    const coordinate = await prepareMembershipCoordination(db, tx, uid, target.praktikumId,
+      anggota.data()?.active === true ? pointer : undefined, pointer);
+    coordinate();
     if (anggota.exists()) {
       const data = anggota.data();
       if (data.uid !== uid || data.classId !== kelasId) {
@@ -398,13 +411,18 @@ export async function deleteClassMemberFromFirestore(
   if (!db) return;
   if (!kelasId?.trim()) throw new Error('Kelas keanggotaan tidak valid.');
 
-  const ref = doc(db, 'classMembers', buildClassMemberId(kelasId, uid));
+  const memberId = buildClassMemberId(kelasId, uid);
+  const ref = doc(db, 'classMembers', memberId);
   await runTransaction(db, async (tx) => {
     const member = await tx.get(ref);
     if (!member.exists() || member.data().uid !== uid || member.data().classId !== kelasId) {
       throw new Error('Keanggotaan kelas tidak ditemukan.');
     }
     if (member.data().active !== false) {
+      const course = (await tx.get(doc(db, 'classes', kelasId))).data()?.praktikumId;
+      if (typeof course !== 'string' || !isCourseId(course)) throw new Error('Mata kuliah kelas tidak dapat diverifikasi.');
+      const coordinate = await prepareMembershipCoordination(db, tx, uid, course, { memberId, classId: kelasId });
+      coordinate();
       tx.update(ref, { active: false, updatedAt: serverTimestamp() });
     }
   });
@@ -413,6 +431,16 @@ export async function deleteClassMemberFromFirestore(
 // =========================
 // 3. CRUD JADWAL PRAKTIKUM
 // =========================
+
+export async function isPracticumNotificationUnconfirmed(
+  send: () => Promise<{ failedTokens: readonly unknown[] }>,
+): Promise<boolean> {
+  try {
+    return (await send()).failedTokens.length > 0;
+  } catch {
+    return true;
+  }
+}
 
 export async function saveScheduleToFirestore(
   actor: Pengguna | null,
@@ -524,6 +552,38 @@ function extractLabMetadata(input: {
     ...(labCoordinates ? { labCoordinates } : {}),
     ...(radiusMeters !== undefined ? { radiusMeters } : {}),
   };
+}
+
+function scheduleSessionSlot(
+  data: Record<string, unknown>, tanggal: string, jamMulai: string, jamSelesai: string,
+): 'match' | 'legacy' | 'mismatch' {
+  const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+  const clock = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const toInstant = (value: unknown) => {
+    if (typeof value === 'string' && /T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return Date.parse(value);
+    if (typeof value === 'object' && value && 'toMillis' in value && typeof value.toMillis === 'function') {
+      return value.toMillis();
+    }
+    return typeof value === 'number' ? value : NaN;
+  };
+  const { hari, startAt, endAt } = data;
+  if (startAt != null && !clock.test(text(startAt)) || endAt != null && !clock.test(text(endAt))) {
+    return toInstant(startAt) === parseWibDateTimeMs(tanggal, jamMulai)
+      && toInstant(endAt) === parseWibDateTimeMs(tanggal, jamSelesai) ? 'match' : 'mismatch';
+  }
+  if ([hari, data.jamMulai, data.jamSelesai, startAt, endAt].every((value) => value == null)) return 'legacy';
+  const midnight = parseWibDateTimeMs(tanggal, '00:00');
+  if (midnight === null) return 'mismatch';
+  const weekday = new Intl.DateTimeFormat('id-ID', { weekday: 'long', timeZone: WIB_TIME_ZONE }).format(midnight);
+  return text(hari).toLowerCase() === weekday.toLowerCase()
+    && text(data.jamMulai ?? startAt) === jamMulai
+    && text(data.jamSelesai ?? endAt) === jamSelesai ? 'match' : 'mismatch';
+}
+
+export class SessionScheduleChoiceRequired extends Error {
+  constructor(readonly schedules: Pick<Jadwal, 'id' | 'hari' | 'jamMulai' | 'jamSelesai' | 'topik'>[]) {
+    super('Lebih dari satu jadwal dapat menjadi referensi. Pilih jadwal untuk sesi ini.');
+  }
 }
 
 export async function saveSessionToFirestore(
@@ -678,17 +738,35 @@ export async function saveSessionToFirestore(
     });
   }
 
-  if (!scheduleId) {
-    const effectiveLabId = labMeta.labId ?? (await getDoc(doc(db, 'classes', kelasId))).data()?.labId;
-    const schedules = await getDocs(query(collection(db, 'schedules'), where('classId', '==', kelasId)));
-    const active = schedules.docs.filter((item) => item.data().archived !== true && item.data().classId === kelasId);
-    scheduleId = active.find((item) => effectiveLabId && item.data().labId === effectiveLabId)?.id
-      ?? active.find((item) => !item.data().labId)?.id;
-    if (!scheduleId && active.length > 0) {
-      throw new Error('Pilih laboratorium yang sesuai dengan jadwal aktif kelas.');
-    }
+  const [classSnapshot, schedules] = await Promise.all([
+    getDoc(doc(db, 'classes', kelasId)),
+    getDocs(query(collection(db, 'schedules'), where('classId', '==', kelasId))),
+  ]);
+  const catalogClass = classSnapshot.data();
+  const classLabId = catalogClass?.labId;
+  const active = schedules.docs.filter((item) => {
+    const data = item.data();
+    return data.archived !== true && data.classId === kelasId
+      && (data.praktikumId == null || data.praktikumId === catalogClass?.praktikumId)
+      && (data.status == null || ['scheduled', 'dijadwalkan'].includes(data.status));
+  });
+  const requested = active.find((item) => item.id === scheduleId);
+  const effectiveLabId = labMeta.labId ?? (requested?.data().labId || classLabId || undefined);
+  const candidates = active.filter((item) => {
+    const pinnedLab = item.data().labId || classLabId;
+    return pinnedLab && (effectiveLabId === undefined || pinnedLab === effectiveLabId);
+  });
+  const matches = candidates.filter((item) => scheduleSessionSlot(item.data(), tanggal, jamMulai, jamSelesai) === 'match');
+  const choices = matches.length ? matches : candidates;
+  const selected = scheduleId ? choices.find((item) => item.id === scheduleId) : choices[0];
+  if (scheduleId && !selected) throw new Error('Jadwal harus aktif dan sesuai kelas, laboratorium, serta slot reguler jika tersedia.');
+  if (!scheduleId && choices.length > 1) {
+    throw new SessionScheduleChoiceRequired(choices.map((item) => mapScheduleDoc(item.id, item.data())));
   }
-  if (!scheduleId) throw new Error('Buat jadwal aktif untuk kelas ini sebelum membuat sesi.');
+  if (!selected && active.length > 0) throw new Error('Pilih laboratorium yang sesuai dengan jadwal aktif kelas.');
+  if (!selected) throw new Error('Buat jadwal aktif untuk kelas ini sebelum membuat sesi.');
+  scheduleId = selected.id;
+  const selectedLabId = selected.data().labId || classLabId;
 
   const baseData = {
     classId: kelasId,
@@ -720,7 +798,12 @@ export async function saveSessionToFirestore(
     if (!jadwal.exists() || jadwal.data().archived === true || jadwal.data().classId !== kelasId) {
       throw new Error('Jadwal harus aktif dan berasal dari kelas sesi.');
     }
+    if ((matches.length > 0 && scheduleSessionSlot(jadwal.data(), tanggal, jamMulai, jamSelesai) !== 'match')
+      || (jadwal.data().status != null && !['scheduled', 'dijadwalkan'].includes(jadwal.data().status))) {
+      throw new Error('Jadwal yang cocok telah berubah. Periksa jadwal kelas dan coba kembali.');
+    }
     const scheduleLabId = jadwal.data().labId || classroom.labId;
+    if (scheduleLabId !== selectedLabId) throw new Error('Laboratorium pada jadwal yang dipilih telah berubah.');
     const labId = labMeta.labId ?? scheduleLabId;
     if (scheduleLabId && scheduleLabId !== labId) {
       throw new Error('Laboratorium sesi harus sesuai dengan jadwal yang dipilih.');
@@ -987,16 +1070,6 @@ function mapActiveMembers(docs: QueryDocumentSnapshot[]): Praktikan[] {
   return members;
 }
 
-/**
- * Menjaga aturan 1 user 1 kelas di sisi klien apabila masih ada residu
- * keanggotaan ganda di Firestore. Pemilihan diurutkan deterministik per kelasId.
- */
-function selectCanonicalActiveMembers(members: Praktikan[]): Praktikan[] {
-  if (members.length <= 1) return members;
-  const sorted = [...members].sort((a, b) => a.kelasId.localeCompare(b.kelasId));
-  return [sorted[0]];
-}
-
 export interface PracticumSnapshotCallbacks {
   onClasses: (kelas: Kelas[]) => void;
   onMembers: (praktikan: Praktikan[]) => void;
@@ -1120,11 +1193,13 @@ export function subscribePracticumRealtime(
     const unsubMembers = onSnapshot(
       membersQuery,
       (snap) => {
-        const activeMembers = selectCanonicalActiveMembers(mapActiveMembers(snap.docs));
+        const ownMembers = mapActiveMembers(snap.docs).filter((member) => member.id === currentUser.id);
+        const membersByClass = new Map(ownMembers.map((member) => [member.kelasId, member]));
+        const activeMembers = [...membersByClass.values()].sort((a, b) => a.kelasId.localeCompare(b.kelasId));
 
         callbacks.onMembers(activeMembers);
 
-        const nextClassIds = activeMembers.length > 0 ? [activeMembers[0].kelasId] : [];
+        const nextClassIds = activeMembers.map((member) => member.kelasId);
         const nextSet = new Set(nextClassIds);
 
         let removed = false;

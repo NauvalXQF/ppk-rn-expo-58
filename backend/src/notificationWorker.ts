@@ -8,7 +8,8 @@ const deliveryLease = 2 * 60_000;
 const recentEnough = 23 * 60 * 60_000;
 const maxAttempts = 4;
 const pushEndpoint = 'https://exp.host/--/api/v2/push/';
-type Receipt = { id: string; deviceId: string };
+type Receipt = { id: string; deviceId: string; deviceUpdatedAt?: Timestamp };
+type AuditStatus = 'queued' | 'submitted' | 'accepted' | 'provider_accepted' | 'failed' | 'unverified';
 type Job = {
   recipientUid: string; title: string; body: string; data: Record<string, string>;
   state: 'queued' | 'preparing' | 'sending' | 'receipt' | 'checking' | 'done';
@@ -40,11 +41,12 @@ export function notificationWorker(db: Firestore, send = expoTransport()) {
       if (job.state === 'sending') {
         // A stopped process may have dispatched already. Check known receipts without replaying.
         if (job.receipts?.length) {
-          tx.update(ref, { state: 'receipt', uncertain: true, nextAt: Timestamp.now() });
+          tx.update(ref, { state: 'receipt', lease: randomUUID(), uncertain: true, nextAt: Timestamp.now() });
+          tx.update(db.doc('notifications/' + ref.id), { status: 'accepted', deliveryUncertain: true });
           return;
         }
         tx.update(ref, { state: 'done', uncertain: true, nextAt: FieldValue.delete() });
-        tx.update(db.doc('notifications/' + ref.id), { status: 'failed', deliveryUncertain: true });
+        tx.update(db.doc('notifications/' + ref.id), { status: 'unverified', deliveryUncertain: true });
         return;
       }
       const lease = randomUUID();
@@ -55,7 +57,7 @@ export function notificationWorker(db: Firestore, send = expoTransport()) {
   }
 
   async function finish(ref: DocumentReference, job: Job, change: Record<string, unknown>,
-    status?: 'sent' | 'failed' | 'delivered') {
+    status?: AuditStatus) {
     return db.runTransaction(async (tx) => {
       const current = (await tx.get(ref)).data();
       if (!current || current.lease !== job.lease || current.state === 'done') return false;
@@ -67,14 +69,34 @@ export function notificationWorker(db: Firestore, send = expoTransport()) {
     });
   }
 
+  async function removeUnregisteredDevice(uid: string, receipt: Omit<Receipt, 'id'>) {
+    if (!receipt.deviceUpdatedAt) return; // An old receipt cannot identify the rejected registration revision.
+    try {
+      await db.doc('users/' + uid + '/devices/' + receipt.deviceId).delete({ lastUpdateTime: receipt.deviceUpdatedAt });
+    } catch (error) {
+      if (object(error).code !== 9) console.error('Could not remove unregistered push token.');
+    }
+  }
+
   async function deliver(ref: DocumentReference, job: Job) {
     const devices = db.collection('users/' + job.recipientUid + '/devices');
     let snapshot;
-    try { snapshot = await devices.get(); }
+    try {
+      const { type, classId } = job.data;
+      if (type === 'session_opened' || type === 'schedule_changed') {
+        const member = classId && (await db.collection('classMembers').doc(classId + '_' + job.recipientUid).get()).data();
+        if (!member || member.active !== true || member.uid !== job.recipientUid || member.classId !== classId) {
+          if (job.receipts?.length) await finish(ref, job, { state: 'receipt', nextAt: Timestamp.now() }, 'accepted');
+          else await finish(ref, job, { state: 'done', nextAt: FieldValue.delete() }, job.uncertain ? 'unverified' : 'failed');
+          return;
+        }
+      }
+      snapshot = await devices.get();
+    }
     catch {
       const attempts = (job.attempts ?? 0) + 1;
       if (attempts < maxAttempts) await finish(ref, job, { state: 'queued', attempts,
-        nextAt: Timestamp.fromMillis(Date.now() + attempts * interval) });
+        nextAt: Timestamp.fromMillis(Date.now() + attempts * interval) }, job.receipts?.length ? 'accepted' : 'queued');
       else if (job.receipts?.length) await finish(ref, job, { state: 'receipt', nextAt: Timestamp.now() });
       else await finish(ref, job, { state: 'done', nextAt: FieldValue.delete() }, 'failed');
       return;
@@ -83,7 +105,7 @@ export function notificationWorker(db: Firestore, send = expoTransport()) {
     const tokens = snapshot.docs.flatMap((doc) => {
       const token = doc.get('token');
       return (!remaining || remaining.has(doc.id)) && typeof token === 'string' && /^(?:ExpoPushToken|ExponentPushToken)\[[a-zA-Z0-9_-]+\]$/.test(token)
-        ? [{ id: doc.id, token }] : [];
+        ? [{ id: doc.id, token, deviceUpdatedAt: doc.updateTime }] : [];
     });
     const unique = [...new Map(tokens.map((entry) => [entry.token, entry])).values()];
     const receipts: Receipt[] = [...(job.receipts ?? [])];
@@ -91,9 +113,10 @@ export function notificationWorker(db: Firestore, send = expoTransport()) {
     let uncertain = job.uncertain === true;
     let offset = 0;
     let rateLimited = false;
-    if (unique.length && !await finish(ref, job, { state: 'sending', nextAt: Timestamp.fromMillis(Date.now() + deliveryLease) })) return;
     while (offset < unique.length) {
       const chunk = unique.slice(offset, offset + 100);
+      if (!await finish(ref, job, { state: 'sending', startedAt,
+        nextAt: Timestamp.fromMillis(Date.now() + deliveryLease) }, receipts.length ? 'accepted' : 'submitted')) return;
       try {
         const response = await send('send', chunk.map(({ token }) => ({
           to: token, title: job.title, body: job.body, data: job.data,
@@ -104,31 +127,36 @@ export function notificationWorker(db: Firestore, send = expoTransport()) {
         else {
           const tickets = response.data as ExpoResult[];
           for (const [index, ticket] of tickets.entries()) {
-            if (ticket?.status === 'ok' && typeof ticket.id === 'string') receipts.push({ id: ticket.id, deviceId: chunk[index].id });
-            else if (ticket?.details?.error === 'DeviceNotRegistered') await devices.doc(chunk[index].id).delete()
-              .catch(() => console.error('Could not remove unregistered push token.'));
+            const { id: deviceId, deviceUpdatedAt } = chunk[index];
+            const device = { deviceId, ...(deviceUpdatedAt ? { deviceUpdatedAt } : {}) };
+            if (ticket?.status === 'ok' && typeof ticket.id === 'string') receipts.push({ id: ticket.id, ...device });
+            else if (ticket?.details?.error === 'DeviceNotRegistered') await removeUnregisteredDevice(job.recipientUid, device);
+            else if (ticket?.status !== 'error') uncertain = true;
           }
         }
       } catch { uncertain = true; }
       offset += chunk.length;
+      if (!await finish(ref, job, { receipts: [...receipts], uncertain }, receipts.length ? 'accepted' : undefined)) return;
     }
     const attempts = (job.attempts ?? 0) + 1;
     if (rateLimited && attempts < maxAttempts) {
       await finish(ref, job, { state: 'queued', attempts, receipts, uncertain, startedAt,
         remainingDeviceIds: unique.slice(offset).map((entry) => entry.id),
-        nextAt: Timestamp.fromMillis(Date.now() + attempts * interval) });
+        nextAt: Timestamp.fromMillis(Date.now() + attempts * interval) }, receipts.length ? 'accepted' : 'queued');
     } else if (receipts.length) {
       await finish(ref, job, { state: 'receipt', receipts, uncertain, startedAt,
-        nextAt: Timestamp.fromMillis(Date.now() + receiptDelay) });
+        nextAt: Timestamp.fromMillis(Date.now() + receiptDelay) }, 'accepted');
     } else {
-      await finish(ref, job, { state: 'done', uncertain, nextAt: FieldValue.delete() }, 'failed');
+      await finish(ref, job, { state: 'done', uncertain, nextAt: FieldValue.delete() }, uncertain ? 'unverified' : 'failed');
     }
   }
 
   async function check(ref: DocumentReference, job: Job) {
     const receipts = job.receipts ?? [];
     if (Date.now() - (job.startedAt ?? 0) > recentEnough || !receipts.length) {
-      await finish(ref, job, { state: 'done', nextAt: FieldValue.delete() }, job.delivered ? 'delivered' : 'failed');
+      const uncertain = job.uncertain === true || receipts.length > 0;
+      await finish(ref, job, { state: 'done', uncertain, nextAt: FieldValue.delete() },
+        job.delivered ? 'provider_accepted' : uncertain ? 'unverified' : 'failed');
       return;
     }
     let delivered = job.delivered === true;
@@ -141,17 +169,18 @@ export function notificationWorker(db: Firestore, send = expoTransport()) {
         for (const receipt of receipts) {
           const result = results[receipt.id];
           if (!result) { unresolved.push(receipt); continue; }
+          if (result.status !== 'ok' && result.status !== 'error') { unresolved.push(receipt); continue; }
           if (result.status === 'ok') delivered = true;
           if (result.details?.error === 'DeviceNotRegistered') {
-            await db.doc('users/' + job.recipientUid + '/devices/' + receipt.deviceId).delete()
-              .catch(() => console.error('Could not remove unregistered push token.'));
+            await removeUnregisteredDevice(job.recipientUid, receipt);
           }
         }
       }
     } catch { unresolved = receipts; }
     if (unresolved.length) await finish(ref, job, { state: 'receipt', delivered, receipts: unresolved,
-      nextAt: Timestamp.fromMillis(Date.now() + receiptDelay) }, delivered ? 'delivered' : undefined);
-    else await finish(ref, job, { state: 'done', delivered, nextAt: FieldValue.delete() }, delivered ? 'delivered' : 'failed');
+      nextAt: Timestamp.fromMillis(Date.now() + receiptDelay) }, delivered ? 'provider_accepted' : undefined);
+    else await finish(ref, job, { state: 'done', delivered, nextAt: FieldValue.delete() },
+      delivered ? 'provider_accepted' : job.uncertain ? 'unverified' : 'failed');
   }
 
   async function tick() {

@@ -85,11 +85,20 @@ async function provisionRow(row: Row, store: ProvisioningStore, allowCreate: boo
   if (created.uid !== uid || created.email?.toLowerCase() !== email) {
     return { rowId, outcome: 'conflict', code: 'ACCOUNT_RESERVATION_CONFLICT' };
   }
-  if (!profile) await store.createProfile(uid, { uid, role, email, nama, [field]: identity,
-    provisioningActivationPending: true });
-  if (created.disabled) await store.enableAccount(uid);
-  const activated = await store.completeActivation(uid);
-  return { rowId, outcome: activated ? 'created' : 'existing', uid };
+  if (!profile) {
+    try {
+      await store.createProfile(uid, { uid, role, email, nama, [field]: identity, provisioningActivationPending: true });
+    } catch {
+      return { rowId, outcome: 'error', code: 'PROVISIONING_PROFILE_UNCONFIRMED' };
+    }
+  }
+  try {
+    if (created.disabled) await store.enableAccount(uid);
+    const activated = await store.completeActivation(uid);
+    return { rowId, outcome: activated ? 'created' : 'existing', uid };
+  } catch {
+    return { rowId, outcome: 'error', code: 'PROVISIONING_ACTIVATION_UNCONFIRMED' };
+  }
 }
 
 export async function provisionUsers(actor: AuthenticatedUser, input: unknown, store: ProvisioningStore, allowCreate = false) {

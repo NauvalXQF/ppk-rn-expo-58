@@ -30,9 +30,12 @@ import {
   Shadow,
   Spacing,
 } from '@/constants/theme';
-import { activeLaboratories } from '@/services/maps/laboratories';
+import { activeLaboratories, resolveScheduleRoom } from '@/services/maps/laboratories';
 import { subscribeLaboratories } from '@/services/maps/laboratoryService';
 import {
+  resolveClassCourseId,
+  SessionScheduleChoiceRequired,
+  subscribeClassCourseIds,
   subscribeRegisteredPraktikanUsers,
   type RegisteredPraktikanAccount,
 } from '@/services/practicumService';
@@ -54,6 +57,7 @@ import {
 } from '@/types/models';
 import { getTodayWibDateString } from '@/utils/date';
 import { LabPickerModal } from './LabPickerModal';
+import { usePracticumFormError } from './usePracticumFormError';
 
 type CrudTab = 'sesi' | 'jadwal' | 'kelas' | 'peserta';
 type ModalView = 'list' | 'form' | 'pick-account';
@@ -82,8 +86,15 @@ export function PracticumCrudSection() {
 
   const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState<CrudTab>('sesi');
-  const [viewMode, setViewMode] = useState<ModalView>('list');
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [viewMode, changeViewMode] = useState<ModalView>('list');
+  const formError = usePracticumFormError();
+  const setViewMode = (next: ModalView) => {
+    formError.reset();
+    changeViewMode(next);
+  };
+  const [feedback, setFeedback] = useState<{ message: string; tone: 'success' | 'warning' } | null>(null);
+  const savingActivity = useRef(false);
+  const [activitySaving, setActivitySaving] = useState(false);
 
   // Search & filter state (A12 & A14)
   const [pesertaQuery, setPesertaQuery] = useState('');
@@ -95,6 +106,7 @@ export function PracticumCrudSection() {
   const [editKelasId, setEditKelasId] = useState<string | undefined>();
   const [namaKelas, setNamaKelas] = useState('');
   const [mataKuliahKelas, setMataKuliahKelas] = useState<string>();
+  const [catalog, setCatalog] = useState<{ owner: string; ids?: string[]; failed?: boolean }>();
 
   // State form Peserta
   const [editPesertaId, setEditPesertaId] = useState<string | undefined>();
@@ -119,6 +131,11 @@ export function PracticumCrudSection() {
 
   // State form Sesi
   const [editSesiId, setEditSesiId] = useState<string | undefined>();
+  const [sessionScheduleChoice, setSessionScheduleChoice] = useState<{
+    context: string;
+    schedules: SessionScheduleChoiceRequired['schedules'];
+    selectedId?: string;
+  }>();
   const [kelasSesi, setKelasSesi] = useState(state.kelas[0]?.id ?? 'kelas-a');
   const [topikSesi, setTopikSesi] = useState('');
   const [labIdSesi, setLabIdSesi] = useState<string | undefined>();
@@ -150,16 +167,18 @@ export function PracticumCrudSection() {
 
   const isStaffUserActor = isStaffUser(state.currentUser);
   const canManageAll = canManageClassesAndMembers(state.currentUser);
-  const managedCourses =
-    state.currentUser?.peran === 'aslab'
-      ? (state.praktikum.length > 0 ? state.praktikum.map((p) => p.id) : ['praktikum-ppk', 'praktikum-bd'])
-      : [];
-  const needsCourseSelection = isRemote && !editKelasId && managedCourses.length > 1;
+  const catalogOwner = state.currentUser?.id;
+  const currentCatalog = catalog?.owner === catalogOwner ? catalog : undefined;
+  const managedCourses = isRemote ? currentCatalog?.ids ?? [] : state.praktikum.map((p) => p.id);
+  const catalogReady = !isRemote || currentCatalog?.ids !== undefined;
+  const needsCourseSelection = !editKelasId && managedCourses.length > 1;
   const effectiveTab: CrudTab =
     !canManageAll && (activeTab === 'kelas' || activeTab === 'peserta')
       ? 'sesi'
       : activeTab;
   const defaultKelasId = state.kelas[0]?.id ?? '';
+  const visibleError = viewMode === 'form' && effectiveTab !== 'peserta'
+    ? formError.message : error;
   const activeKelasPeserta = state.kelas.some((k) => k.id === kelasPeserta)
     ? kelasPeserta
     : defaultKelasId;
@@ -169,6 +188,23 @@ export function PracticumCrudSection() {
   const activeKelasSesi = state.kelas.some((k) => k.id === kelasSesi)
     ? kelasSesi
     : defaultKelasId;
+
+  useEffect(() => {
+    if (!isRemote || !canManageAll || !expanded || !catalogOwner) return;
+    let active = true;
+    const onError = () => {
+      if (active) setCatalog({ owner: catalogOwner, failed: true });
+    };
+    let stop: (() => void) | undefined;
+    try {
+      stop = subscribeClassCourseIds((ids) => {
+        if (active) setCatalog({ owner: catalogOwner, ids });
+      }, onError);
+    } catch {
+      onError();
+    }
+    return () => { active = false; stop?.(); };
+  }, [isRemote, canManageAll, expanded, catalogOwner]);
 
   useEffect(() => {
     if (
@@ -228,6 +264,8 @@ export function PracticumCrudSection() {
     : (sessionLabs.find((lab) => lab.id === labIdSesi)?.id ?? (!editSesiId
       ? (sessionLabs.find((lab) => matchingSessionSchedules.some((item) => item.labId === lab.id)) ?? sessionLabs[0])?.id
       : undefined));
+  const sessionScheduleContext = JSON.stringify([activeKelasSesi, effectiveLabIdSesi, tanggalSesi, mulaiSesi, selesaiSesi]);
+  const scheduleChoice = sessionScheduleChoice?.context === sessionScheduleContext ? sessionScheduleChoice : undefined;
 
   const pesertaList = selectPesertaPraktikum(state);
   const jadwalList = selectJadwalUntukPengguna(state);
@@ -270,8 +308,10 @@ export function PracticumCrudSection() {
 
   if (!isStaffUserActor) return null;
 
-  const showSuccess = (msg: string) => {
-    setFeedback(msg);
+  const showSuccess = (message: string, notificationUnconfirmed = false) => {
+    setFeedback(notificationUnconfirmed
+      ? { message: `${message} Notifikasi perubahan belum terkonfirmasi.`, tone: 'warning' }
+      : { message, tone: 'success' });
     if (feedbackTimerRef.current) {
       clearTimeout(feedbackTimerRef.current);
     }
@@ -306,6 +346,7 @@ export function PracticumCrudSection() {
 
   const closeModal = () => {
     setExpanded(false);
+    setCatalog(undefined);
     setViewMode('list');
     setLabPickerTarget(null);
     setPendingDelete(null);
@@ -337,6 +378,7 @@ export function PracticumCrudSection() {
   };
 
   const resetSesiForm = () => {
+    setSessionScheduleChoice(undefined);
     setEditSesiId(undefined);
     setTopikSesi('');
     setTanggalSesi(getTodayWibDateString());
@@ -358,15 +400,21 @@ export function PracticumCrudSection() {
   };
 
   const handleSaveKelas = async () => {
+    const operation = formError.reset();
     try {
-      await simpanKelas({ id: editKelasId, nama: namaKelas, praktikumId: mataKuliahKelas });
+      const praktikumId = editKelasId ? undefined : resolveClassCourseId(managedCourses, mataKuliahKelas);
+      await simpanKelas({
+        id: editKelasId, nama: namaKelas, praktikumId,
+        expectedSingleCourse: !editKelasId && managedCourses.length === 1,
+      });
+      if (!formError.isCurrent(operation)) return;
       showSuccess(
         editKelasId ? 'Data kelas diperbarui.' : 'Kelas baru ditambahkan.',
       );
       resetKelasForm();
       setViewMode('list');
-    } catch {
-      // Error sudah ditangani di context
+    } catch (cause) {
+      formError.report(operation, cause);
     }
   };
 
@@ -391,11 +439,15 @@ export function PracticumCrudSection() {
   };
 
   const handleSaveJadwal = async () => {
+    if (savingActivity.current) return;
+    savingActivity.current = true;
+    setActivitySaving(true);
+    const operation = formError.reset();
     try {
       const selectedLab = laboratories.find(
         (l) => l.id === effectiveLabIdJadwal,
       );
-      await simpanJadwal({
+      const result = await simpanJadwal({
         id: editJadwalId,
         kelasId: activeKelasJadwal,
         hari: hariJadwal,
@@ -414,17 +466,26 @@ export function PracticumCrudSection() {
           : {}),
         topik: topikJadwal,
       });
+      if (!formError.isCurrent(operation)) return;
       showSuccess(
         editJadwalId ? 'Jadwal diperbarui.' : 'Jadwal baru ditambahkan.',
+        result.notificationUnconfirmed,
       );
       resetJadwalForm();
       setViewMode('list');
-    } catch {
-      // Error ditangani di context
+    } catch (cause) {
+      formError.report(operation, cause);
+    } finally {
+      savingActivity.current = false;
+      setActivitySaving(false);
     }
   };
 
   const handleSaveSesi = async () => {
+    if (savingActivity.current) return;
+    savingActivity.current = true;
+    setActivitySaving(true);
+    const operation = formError.reset();
     try {
       const selectedLab = laboratories.find((l) => l.id === effectiveLabIdSesi);
       const labPolicy = selectedLab as
@@ -434,10 +495,10 @@ export function PracticumCrudSection() {
             lateFineAmount?: number;
           })
         | undefined;
-      await simpanSesi({
+      const result = await simpanSesi({
         id: editSesiId,
         kelasId: activeKelasSesi,
-        scheduleId: !editSesiId ? matchingSessionSchedules.find((item) => item.labId === effectiveLabIdSesi)?.id : undefined,
+        scheduleId: editSesiId ? undefined : scheduleChoice?.selectedId,
         topik: topikSesi,
         ruang: selectedLab ? selectedLab.nama : ruangSesi,
         labId: selectedLab?.id ?? effectiveLabIdSesi,
@@ -461,11 +522,18 @@ export function PracticumCrudSection() {
         jamMulai: mulaiSesi,
         jamSelesai: selesaiSesi,
       });
-      showSuccess(editSesiId ? 'Sesi diperbarui.' : 'Sesi baru ditambahkan.');
+      if (!formError.isCurrent(operation)) return;
+      showSuccess(editSesiId ? 'Sesi diperbarui.' : 'Sesi baru ditambahkan.', result.notificationUnconfirmed);
       resetSesiForm();
       setViewMode('list');
-    } catch {
-      // Error ditangani di context
+    } catch (cause) {
+      if (cause instanceof SessionScheduleChoiceRequired && formError.isCurrent(operation)) {
+        setSessionScheduleChoice({ context: sessionScheduleContext, schedules: cause.schedules });
+      }
+      formError.report(operation, cause);
+    } finally {
+      savingActivity.current = false;
+      setActivitySaving(false);
     }
   };
 
@@ -735,9 +803,9 @@ export function PracticumCrudSection() {
                 showsVerticalScrollIndicator={false}
               >
                 {feedback ? (
-                  <InfoBanner tone="success" message={feedback} />
+                  <InfoBanner tone={feedback.tone} message={feedback.message} />
                 ) : null}
-                {error ? <InfoBanner tone="danger" message={error} /> : null}
+                {visibleError ? <InfoBanner tone="danger" message={visibleError} /> : null}
 
                 {/* ============ LIST VIEWS (A8, A10, A11, A12) ============ */}
                 {viewMode === 'list' && effectiveTab === 'sesi' ? (
@@ -881,7 +949,7 @@ export function PracticumCrudSection() {
                             <Text style={styles.itemTitle}>{j.topik}</Text>
                             <Text style={styles.itemMeta}>
                               {j.hari}, {j.jamMulai}–{j.jamSelesai} WIB ·{' '}
-                              {j.ruang}
+                              {resolveScheduleRoom(j, laboratories)}
                             </Text>
                           </View>
                         );
@@ -1068,6 +1136,18 @@ export function PracticumCrudSection() {
                         setRuangSesi(text);
                       },
                     )}
+                    {!editSesiId && scheduleChoice ? (
+                      <View>
+                        <Text style={styles.fieldLabel}>Jadwal Referensi</Text>
+                        {scheduleChoice.schedules.map((schedule) => (
+                          <FilterChip key={schedule.id}
+                            label={`[${schedule.id}] ${schedule.hari} ${schedule.jamMulai}–${schedule.jamSelesai} ${schedule.topik}`.trim()}
+                            active={scheduleChoice.selectedId === schedule.id}
+                            onPress={() => setSessionScheduleChoice({ ...scheduleChoice, selectedId: schedule.id })}
+                          />
+                        ))}
+                      </View>
+                    ) : null}
                     <View style={styles.row}>
                       <View style={styles.col}>
                         <FormField
@@ -1103,7 +1183,8 @@ export function PracticumCrudSection() {
                         <AppButton
                           label="Simpan Sesi"
                           onPress={handleSaveSesi}
-                          loading={loading}
+                          loading={activitySaving || loading}
+                          disabled={Boolean(!editSesiId && scheduleChoice && !scheduleChoice.selectedId)}
                         />
                       </View>
                     </View>
@@ -1173,7 +1254,7 @@ export function PracticumCrudSection() {
                         <AppButton
                           label="Simpan Jadwal"
                           onPress={handleSaveJadwal}
-                          loading={loading}
+                          loading={activitySaving || loading}
                         />
                       </View>
                     </View>
@@ -1189,6 +1270,11 @@ export function PracticumCrudSection() {
                       value={namaKelas}
                       onChangeText={setNamaKelas}
                     />
+                    {!editKelasId && managedCourses.length === 0 ? (
+                      <InfoBanner tone="warning" message={currentCatalog?.failed
+                        ? 'Katalog mata kuliah gagal dimuat. Buka ulang menu untuk mencoba kembali.'
+                        : catalogReady ? 'Belum ada mata kuliah aktif untuk membuat kelas.' : 'Memuat katalog mata kuliah…'} />
+                    ) : null}
                     {needsCourseSelection ? (
                       <View>
                         <Text style={styles.fieldLabel}>Mata kuliah</Text>
@@ -1214,7 +1300,8 @@ export function PracticumCrudSection() {
                       <View style={styles.col}>
                         <AppButton
                           label="Simpan Kelas"
-                          disabled={needsCourseSelection && !managedCourses.includes(mataKuliahKelas ?? '')}
+                          disabled={!editKelasId && (!catalogReady || managedCourses.length === 0
+                            || (needsCourseSelection && !managedCourses.includes(mataKuliahKelas ?? '')))}
                           onPress={handleSaveKelas}
                           loading={loading}
                         />

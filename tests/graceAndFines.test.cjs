@@ -756,7 +756,11 @@ test('T-37: firestore.rules enforces 3-role RBAC, asprak scoping, deterministic 
   assert.match(classRules, /allow create: if validClass\(request\.resource\.data\)/);
   assert.match(classRules, /allow update: if managesCourse\(resource\.data\.get\('praktikumId', null\)\)/);
   assert.match(classRules, /managesCourse\(data\.praktikumId\)/);
-  assert.match(rulesText, /match \/classMembers\/\{memberId\}[\s\S]*?allow create: if managesClass\(request\.resource\.data\.classId\)/);
+  const membershipRules = rulesText.slice(
+    rulesText.indexOf('match /classMembers/{memberId}'),
+    rulesText.indexOf('allow update: if membershipCoordinationReady()', rulesText.indexOf('match /classMembers/{memberId}')),
+  );
+  assert.match(membershipRules, /allow create: if membershipCoordinationReady\(\) && managesClass\(request\.resource\.data\.classId\)[^;]*&& coordinatedActiveMember\(request\.resource\.data\);/);
   assert.match(rulesText, /match \/fines\/\{fineId\}/);
   assert.match(rulesText, /fineId == fine\.sessionId \+ '_' \+ fine\.uid/);
   assert.match(rulesText, /match \/fines\/\{fineId\}[\s\S]*?allow create: if false/);

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -20,6 +20,7 @@ import {
   fetchActiveClasses,
   fetchAvailableAspraks,
   fetchClassAspraks,
+  provisionSingleAsprak,
   unassignAsprakFromClass,
   type AvailableAsprak,
   type ClassAssignment,
@@ -60,6 +61,14 @@ function ManageAsprakClass({
   const [loading, setLoading] = useState(false);
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadedClassId, setLoadedClassId] = useState('');
+  const [reloadFailure, setReloadFailure] = useState<{ message: string; committed?: string }>();
+  const [accountDraft, setAccountDraft] = useState<{ nama: string; email: string; nip: string }>();
+  const [pendingAccount, setPendingAccount] = useState<Awaited<ReturnType<typeof provisionSingleAsprak>>>();
+  const [provisioningBusy, setProvisioningBusy] = useState(false);
+  const [provisioningWarning, setProvisioningWarning] = useState<string>();
+  const requestVersion = useRef(0);
+  const mutating = useRef(false);
 
   const activeClass =
     classes.find((item) => item.id === selectedClassId) ?? classes[0];
@@ -93,51 +102,40 @@ function ManageAsprakClass({
     };
   }, [visible, courseId]);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (committed?: string) => {
     if (!activeClassId) return;
+    const version = ++requestVersion.current;
     setLoading(true);
-    setError(null);
+    setLoadedClassId('');
+    setReloadFailure(undefined);
     try {
       const [assignedList, availableList] = await Promise.all([
-        fetchClassAspraks(activeClassId),
-        fetchAvailableAspraks(),
+        fetchClassAspraks(activeClassId, true),
+        fetchAvailableAspraks(true),
       ]);
+      if (requestVersion.current !== version) return;
       setAssigned(assignedList);
       setAvailable(availableList);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat daftar Asprak.');
+      setLoadedClassId(activeClassId);
+      return true;
+    } catch (cause) {
+      if (requestVersion.current !== version) return;
+      const message = cause instanceof Error ? cause.message : 'Gagal memuat daftar Asprak.';
+      setReloadFailure({ message, committed });
     } finally {
-      setLoading(false);
+      if (requestVersion.current === version) setLoading(false);
     }
   }, [activeClassId]);
 
   useEffect(() => {
     if (!visible || !activeClassId) return;
     let active = true;
-    Promise.resolve()
-      .then(() => {
-        if (!active) return;
-        setLoading(true);
-        setError(null);
-        return Promise.all([fetchClassAspraks(activeClassId), fetchAvailableAspraks()]);
-      })
-      .then((res) => {
-        if (!active || !res) return;
-        const [assignedList, availableList] = res;
-        setAssigned(assignedList);
-        setAvailable(availableList);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : 'Gagal memuat daftar Asprak.');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    void Promise.resolve().then(() => { if (active) return loadData(); });
     return () => {
       active = false;
+      requestVersion.current += 1;
     };
-  }, [visible, activeClassId]);
+  }, [visible, activeClassId, loadData]);
 
   const assignedUids = useMemo(() => new Set(assigned.map((a) => a.uid)), [assigned]);
 
@@ -155,40 +153,69 @@ function ManageAsprakClass({
       });
   }, [available, assignedUids, search]);
 
-  async function handleAssign(item: AvailableAsprak) {
-    if (!activeClass) return;
-    setBusyUid(item.uid);
+  async function changeAssignment(
+    uid: string, mutation: () => Promise<void>, committed: string, failure: string,
+  ) {
+    if (mutating.current || !activeClassId || loadedClassId !== activeClassId) return;
+    mutating.current = true;
+    setBusyUid(uid);
     setError(null);
     try {
-      await assignSingleAsprakToClass(actor, activeClass.id, activeClass.courseId, item);
-      await loadData();
-      onSuccess(`${item.nama} berhasil ditugaskan ke kelas ${activeClass.nama}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menugaskan Asprak.');
+      try {
+        await mutation();
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : failure);
+        return;
+      }
+      if (await loadData(committed)) onSuccess(committed);
     } finally {
+      mutating.current = false;
       setBusyUid(null);
     }
   }
 
-  async function handleUnassign(item: ClassAssignment) {
-    if (!activeClass) return;
-    setBusyUid(item.uid);
+  async function saveNewAsprak() {
+    if (actor.role !== 'aslab' || !activeClass || !accountDraft || mutating.current) return;
+    mutating.current = true;
+    setProvisioningBusy(true);
+    setProvisioningWarning(undefined);
     setError(null);
     try {
-      await unassignAsprakFromClass(actor, activeClass.id, item.uid);
-      await loadData();
-      onSuccess(`${item.nama} dicopot dari kelas ${activeClass.nama}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal mencopot Asprak.');
+      const target = { classId: activeClass.id, courseId: activeClass.courseId };
+      const result = pendingAccount ?? await provisionSingleAsprak(actor, target, accountDraft);
+      setPendingAccount(result);
+      const accountMessage = result.created ? 'Akun Asprak berhasil dibuat.' : 'Akun Asprak yang sudah ada digunakan.';
+      const activationWarning = result.activationEmailFailed
+        ? ' Email aktivasi gagal dikirim. Pemilik akun dapat memakai Lupa password.'
+        : '';
+      try {
+        await assignSingleAsprakToClass(actor, target.classId, target.courseId, result.account);
+      } catch (cause) {
+        const detail = cause instanceof Error ? ` ${cause.message}` : '';
+        setProvisioningWarning(`${accountMessage} Penugasan kelas belum berhasil.${detail}${activationWarning}`);
+        return;
+      }
+      setPendingAccount(undefined);
+      setAccountDraft(undefined);
+      if (activationWarning) setProvisioningWarning(activationWarning.trim());
+      const committed = `${accountMessage} ${result.account.nama} ditugaskan ke kelas ${activeClass.nama}.`;
+      if (await loadData(committed)) onSuccess(committed);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Pembuatan akun belum terkonfirmasi. Coba lagi dengan data yang sama.');
     } finally {
-      setBusyUid(null);
+      setProvisioningBusy(false);
+      mutating.current = false;
     }
+  }
+
+  function close() {
+    if (!mutating.current) onClose();
   }
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={close}>
       <View style={styles.backdrop}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={close} />
         <View style={styles.sheet}>
           <View style={styles.header}>
             <View style={styles.headerText}>
@@ -197,12 +224,23 @@ function ManageAsprakClass({
                 Target: {activeClass ? activeClass.nama : (courseNama ?? courseId)}
               </Text>
             </View>
-            <TouchableOpacity onPress={onClose} hitSlop={10}>
+            <TouchableOpacity onPress={close} hitSlop={10}>
               <AppIcon name="x" size={20} color={Colors.text} />
             </TouchableOpacity>
           </View>
 
           {error ? <InfoBanner tone="danger" message={error} /> : null}
+          {provisioningWarning ? <InfoBanner tone="warning" message={provisioningWarning} /> : null}
+
+          {reloadFailure ? (
+            <>
+              <InfoBanner tone="warning" message={reloadFailure.committed
+                ? `${reloadFailure.committed} Daftar Asprak belum dapat diperbarui. ${reloadFailure.message}`
+                : `Daftar Asprak belum dapat dimuat. ${reloadFailure.message}`} />
+              <AppButton label="Muat ulang daftar Asprak" variant="secondary" disabled={loading || busyUid !== null || provisioningBusy}
+                onPress={() => { if (!mutating.current) void loadData(reloadFailure.committed); }} />
+            </>
+          ) : null}
 
           <ScrollView style={styles.scrollBody} contentContainerStyle={styles.scrollContent}>
             <View style={styles.section}>
@@ -222,7 +260,11 @@ function ManageAsprakClass({
                       label={kelas.nama}
                       active={kelas.id === activeClassId}
                       onPress={() => {
-                        setAssigned([]);
+                        if (mutating.current || pendingAccount || kelas.id === activeClassId) return;
+                        requestVersion.current += 1;
+                        setLoadedClassId('');
+                        setReloadFailure(undefined);
+                        setError(null);
                         setSelectedClassId(kelas.id);
                       }}
                     />
@@ -231,13 +273,12 @@ function ManageAsprakClass({
               )}
             </View>
 
-            {activeClass ? (
+            {loading ? <ActivityIndicator color={Colors.primary} /> : null}
+            {activeClass && loadedClassId === activeClassId ? (
               <>
                 <View style={styles.section}>
                   <Text style={styles.sectionTitle}>Asprak Bertugas ({assigned.length})</Text>
-                  {loading && assigned.length === 0 ? (
-                    <ActivityIndicator color={Colors.primary} />
-                  ) : assigned.length === 0 ? (
+                  {assigned.length === 0 ? (
                     <InfoBanner
                       tone="neutral"
                       message="Belum ada Asprak yang ditugaskan ke kelas ini."
@@ -257,8 +298,11 @@ function ManageAsprakClass({
                             label={busyUid === item.uid ? 'Memproses...' : 'Copot'}
                             variant="danger"
                             size="sm"
-                            disabled={busyUid !== null}
-                            onPress={() => handleUnassign(item)}
+                            disabled={busyUid !== null || provisioningBusy}
+                            onPress={() => changeAssignment(
+                              item.uid, () => unassignAsprakFromClass(actor, activeClass.id, item.uid),
+                              `${item.nama} dicopot dari kelas ${activeClass.nama}.`, 'Gagal mencopot Asprak.',
+                            )}
                           />
                         </View>
                       ))}
@@ -268,15 +312,45 @@ function ManageAsprakClass({
 
                 <View style={styles.section}>
                   <Text style={styles.sectionTitle}>Tambahkan Akun Asprak</Text>
+                  {actor.role === 'aslab' && !accountDraft ? (
+                    <AppButton label="Buat akun Asprak" variant="secondary" disabled={busyUid !== null || provisioningBusy}
+                      onPress={() => {
+                        if (mutating.current) return;
+                        setProvisioningWarning(undefined);
+                        setError(null);
+                        setAccountDraft({ nama: '', email: '', nip: '' });
+                      }} />
+                  ) : null}
+                  {accountDraft ? (
+                    <>
+                      {([
+                        ['nama', 'Nama Asprak'], ['email', 'Email Asprak'], ['nip', 'NIP / identitas'],
+                      ] as const).map(([field, label]) => (
+                        <FormField key={field} label={label} value={accountDraft[field]}
+                          editable={!provisioningBusy && !pendingAccount}
+                          autoCapitalize={field === 'email' ? 'none' : 'sentences'}
+                          onChangeText={(value) => setAccountDraft((current) => current ? { ...current, [field]: value } : current)} />
+                      ))}
+                      <AppButton label={pendingAccount ? 'Ulangi penugasan kelas' : 'Simpan akun dan tugaskan'}
+                        disabled={busyUid !== null || provisioningBusy} loading={provisioningBusy}
+                        onPress={() => void saveNewAsprak()} />
+                      <AppButton label="Tutup form akun" variant="ghost" disabled={provisioningBusy}
+                        onPress={() => {
+                          if (mutating.current) return;
+                          setAccountDraft(undefined);
+                          setPendingAccount(undefined);
+                          setError(null);
+                          if (pendingAccount) void loadData();
+                        }} />
+                    </>
+                  ) : null}
                   <FormField
                     label="Cari Asprak"
                     placeholder="Ketik nama, email, atau NIP"
                     value={search}
                     onChangeText={setSearch}
                   />
-                  {loading && available.length === 0 ? (
-                    <ActivityIndicator color={Colors.primary} />
-                  ) : filteredCandidates.length === 0 ? (
+                  {filteredCandidates.length === 0 ? (
                     <InfoBanner
                       tone="neutral"
                       message={
@@ -300,8 +374,11 @@ function ManageAsprakClass({
                             label={busyUid === item.uid ? 'Memproses...' : 'Tugaskan'}
                             variant="primary"
                             size="sm"
-                            disabled={busyUid !== null}
-                            onPress={() => handleAssign(item)}
+                            disabled={busyUid !== null || provisioningBusy}
+                            onPress={() => changeAssignment(
+                              item.uid, () => assignSingleAsprakToClass(actor, activeClass.id, activeClass.courseId, item),
+                              `${item.nama} berhasil ditugaskan ke kelas ${activeClass.nama}.`, 'Gagal menugaskan Asprak.',
+                            )}
                           />
                         </View>
                       ))}
@@ -312,7 +389,7 @@ function ManageAsprakClass({
             ) : null}
           </ScrollView>
 
-          <AppButton label="Tutup" variant="secondary" onPress={onClose} />
+          <AppButton label="Tutup" variant="secondary" onPress={close} />
         </View>
       </View>
     </Modal>

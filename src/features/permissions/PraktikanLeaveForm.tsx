@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import { Colors, FontFamily, FontSize, Spacing } from '@/constants/theme';
 import { AppButton } from '@/components/ui/AppButton';
@@ -28,7 +28,7 @@ export interface PraktikanLeaveFormProps {
   serviceOptions?: PermissionServiceOptions;
   initialSessionId?: string;
   existingLeaves?: { sessionId: string; status: 'pending' | 'approved' | 'rejected' }[];
-  onSubmitted?: (request: LeaveRequest) => void;
+  onSubmitted?: (request: LeaveRequest) => void | Promise<void>;
 }
 
 export function PraktikanLeaveForm({
@@ -39,6 +39,8 @@ export function PraktikanLeaveForm({
   existingLeaves,
   onSubmitted,
 }: PraktikanLeaveFormProps) {
+  const submitInFlight = useRef(false);
+  const [savedSessions, setSavedSessions] = useState<string[]>([]);
   const eligibleSessions = useMemo(() => {
     if (!actor.classIds || actor.classIds.length === 0) {
       return sessions;
@@ -51,8 +53,11 @@ export function PraktikanLeaveForm({
     for (const leave of existingLeaves ?? []) {
       map.set(leave.sessionId, leave.status);
     }
+    for (const id of savedSessions) {
+      if (!map.has(id)) map.set(id, 'pending');
+    }
     return map;
-  }, [existingLeaves]);
+  }, [existingLeaves, savedSessions]);
 
   const firstSelectableSession = useMemo(
     () =>
@@ -83,6 +88,7 @@ export function PraktikanLeaveForm({
     null;
 
   const handleSubmit = async () => {
+    if (submitInFlight.current) return;
     setSubmitError(null);
     setFeedback(null);
 
@@ -104,6 +110,7 @@ export function PraktikanLeaveForm({
       return;
     }
 
+    submitInFlight.current = true;
     setSubmitting(true);
     try {
       const result = await submitLeaveRequest(
@@ -117,6 +124,7 @@ export function PraktikanLeaveForm({
 
       setReason('');
       setReasonError(undefined);
+      setSavedSessions((ids) => [...ids, result.request.sessionId]);
 
       if (result.aiWarning) {
         setFeedback({
@@ -138,7 +146,16 @@ export function PraktikanLeaveForm({
         });
       }
 
-      onSubmitted?.(result.request);
+      try {
+        await onSubmitted?.(result.request);
+      } catch {
+        setFeedback({
+          tone: 'warning',
+          message: 'Pengajuan izin tersimpan.',
+          description: [result.aiWarning, 'Daftar izin belum dapat diperbarui. Muat ulang riwayat untuk melihat status terbaru.']
+            .filter(Boolean).join(' '),
+        });
+      }
     } catch (error) {
       setSubmitError(
         error instanceof Error
@@ -146,6 +163,7 @@ export function PraktikanLeaveForm({
           : 'Gagal mengirim pengajuan izin. Silakan coba lagi.',
       );
     } finally {
+      submitInFlight.current = false;
       setSubmitting(false);
     }
   };
