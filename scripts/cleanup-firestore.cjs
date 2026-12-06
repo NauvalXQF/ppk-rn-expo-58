@@ -8,8 +8,7 @@
  *
  * Penggunaan:
  *   node scripts/cleanup-firestore.cjs                  # Dry-run (tidak menulis ke DB)
- *   node scripts/cleanup-firestore.cjs --apply          # Nonaktifkan (`active: false`)
- *   node scripts/cleanup-firestore.cjs --apply --delete # Hapus dokumen (khusus Admin SDK)
+ *   Mode apply legacy dinonaktifkan karena tidak menjaga koordinasi membership.
  *
  * Kredensial (pilih salah satu):
  *   1. Firebase Admin SDK (`firebase-admin` + `GOOGLE_APPLICATION_CREDENTIALS` atau `--service-account path/to/key.json`)
@@ -146,11 +145,12 @@ function loadEnvFile(envPath) {
 }
 
 function parseArgs(argv) {
-  const args = { apply: false, hardDelete: false, serviceAccount: null };
+  const args = { serviceAccount: null };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    if (token === '--apply') args.apply = true;
-    else if (token === '--delete') args.hardDelete = true;
+    if (token === '--apply' || token === '--delete') {
+      throw new Error('Mode apply legacy dinonaktifkan. Gunakan audit koordinasi membership.');
+    }
     else if (token === '--service-account' && argv[i + 1]) {
       args.serviceAccount = argv[i + 1];
       i += 1;
@@ -190,15 +190,6 @@ async function createFirestoreClient(args) {
         const snap = await db.collection('classes').get();
         return new Map(snap.docs.map((d) => [d.id, d.data()]));
       },
-      async deactivateDoc(id) {
-        await db.collection('classMembers').doc(id).update({
-          active: false,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
-      },
-      async deleteDoc(id) {
-        await db.collection('classMembers').doc(id).delete();
-      },
     };
   }
 
@@ -207,11 +198,8 @@ async function createFirestoreClient(args) {
   const { getAuth, signInWithEmailAndPassword } = require('firebase/auth');
   const {
     collection,
-    doc,
     getDocs,
     getFirestore,
-    serverTimestamp,
-    updateDoc,
   } = require('firebase/firestore');
 
   const firebaseConfig = {
@@ -252,26 +240,15 @@ async function createFirestoreClient(args) {
       const snap = await getDocs(collection(db, 'classes'));
       return new Map(snap.docs.map((d) => [d.id, d.data()]));
     },
-    async deactivateDoc(id) {
-      await updateDoc(doc(db, 'classMembers', id), {
-        active: false,
-        updatedAt: serverTimestamp(),
-      });
-    },
-    async deleteDoc() {
-      throw new Error(
-        'Penghapusan fisik ditolak Firestore Rules (`allow delete: if false`); gunakan mode Admin SDK untuk `--delete`.',
-      );
-    },
   };
 }
 
 async function run() {
-  loadEnvFile(path.resolve(__dirname, '..', '.env'));
   const args = parseArgs(process.argv.slice(2));
+  loadEnvFile(path.resolve(__dirname, '..', '.env'));
   const client = await createFirestoreClient(args);
 
-  console.log(`[cleanup-firestore] Mode SDK: ${client.mode} | Apply: ${args.apply} | HardDelete: ${args.hardDelete}`);
+  console.log(`[cleanup-firestore] Mode SDK: ${client.mode} | Dry-run`);
   const [docs, classesById] = await Promise.all([
     client.fetchClassMembers(),
     client.fetchClasses(),
@@ -291,33 +268,7 @@ async function run() {
     );
   }
 
-  if (!args.apply) {
-    console.log('[cleanup-firestore] Dry-run selesai. Jalankan ulang dengan `--apply` untuk mengeksekusi perubahan.');
-    return;
-  }
-
-  const targets = [...plan.dummyActions, ...plan.duplicateActions];
-  let updated = 0;
-  let skipped = 0;
-
-  for (const target of targets) {
-    if (args.hardDelete) {
-      await client.deleteDoc(target.id);
-      updated += 1;
-      continue;
-    }
-    if (client.mode === 'client' && !target.canClientDeactivate) {
-      console.warn(
-        `  ! Lewati ${target.id} di client mode (ID non-kanonis ditolak Rules, perlu Admin SDK).`,
-      );
-      skipped += 1;
-      continue;
-    }
-    await client.deactivateDoc(target.id);
-    updated += 1;
-  }
-
-  console.log(`[cleanup-firestore] Selesai. Diproses: ${updated}, Dilewati: ${skipped}.`);
+  console.log('[cleanup-firestore] Dry-run legacy selesai. Gunakan audit koordinasi untuk persiapan rollout.');
 }
 
 if (require.main === module) {

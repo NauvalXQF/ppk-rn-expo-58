@@ -19,7 +19,7 @@ import {
   Shadow,
   Spacing,
 } from '@/constants/theme';
-import type { BulkRowItem, BulkType } from '@/services/aslab/bulkCsvService';
+import { summarizeBulkPreview, type BulkRowItem, type BulkType } from '@/services/aslab/bulkCsvService';
 
 export interface BulkPreviewScrollListProps<T extends Record<string, string>> {
   type: BulkType;
@@ -44,11 +44,7 @@ export function BulkPreviewScrollList<T extends Record<string, string>>({
   saveError,
   saveSuccess,
 }: BulkPreviewScrollListProps<T>) {
-  const acceptedCount = rows.filter((r) => r.status === 'accepted').length;
-  const deniedCount = rows.filter((r) => r.status === 'denied').length;
-  const invalidAcceptedCount = rows.filter((r) => r.status === 'accepted' && !r.isValid).length;
-
-  const canSave = acceptedCount > 0 && invalidAcceptedCount === 0 && !saving;
+  const { acceptedCount, deniedCount, invalidAcceptedCount, canSave } = summarizeBulkPreview(rows);
 
   return (
     <View style={styles.container}>
@@ -210,7 +206,7 @@ export function BulkPreviewScrollList<T extends Record<string, string>>({
         <AppButton
           label={`Simpan ${acceptedCount} Data yang Diterima`}
           variant="primary"
-          disabled={!canSave}
+          disabled={!canSave || saving}
           loading={saving}
           onPress={onSave}
           style={styles.floatingButton}

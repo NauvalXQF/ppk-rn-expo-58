@@ -1,4 +1,5 @@
 import { ScreenContainer } from '@/components/ui/ScreenContainer';
+import { InfoBanner } from '@/components/ui/InfoBanner';
 import { SkeletonCard, SkeletonTile } from '@/components/ui/SkeletonCard';
 import { Spacing } from '@/constants/theme';
 import { useAuth } from '@/contexts/AuthContext';
@@ -24,32 +25,39 @@ export default function AslabDashboardScreen() {
   const laboratories = (labData.snapshot?.laboratories ?? []) as Laboratory[];
 
   const [period, setPeriod] = useState<PeriodFilter>('hari');
-  const [fines, setFines] = useState<FineRecord[]>([]);
-  const [members, setMembers] = useState<{ uid: string; classId: string; active: true }[]>([]);
-  const [memberError, setMemberError] = useState(false);
+  const [finance, setFinance] = useState<{ key: string; items: FineRecord[]; error?: boolean }>();
+  const [membership, setMembership] = useState<{
+    key: string; items: { id: string; uid: string; classId: string; active: true }[]; error?: boolean;
+  }>();
+  const [subscriptionVersion, setSubscriptionVersion] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
 
   const handleRefresh = () => {
     setRefreshing(true);
     labData.retry();
+    setSubscriptionVersion((version) => version + 1);
     setTimeout(() => setRefreshing(false), 550);
   };
 
   const isAslab = pengguna?.role === 'aslab';
+  const aslabUid = isAslab ? pengguna.uid : undefined;
+  const subscriptionKey = aslabUid ? JSON.stringify([aslabUid, subscriptionVersion]) : undefined;
 
   useEffect(() => {
-    if (!isAslab) return;
-    const stopFines = subscribeDashboardFines(setFines, () => setFines([]));
-    const stopMembers = subscribeDashboardMembers((items) => {
-      setMembers(items);
-      setMemberError(false);
-    }, () => setMemberError(true));
+    if (!subscriptionKey) return;
+    const key = subscriptionKey;
+    const stopFines = subscribeDashboardFines((items) => setFinance((current) => ({
+      key, items, error: current?.key === key ? current.error : false,
+    })), () => setFinance((current) => ({
+      key, items: current?.key === key ? current.items : [], error: true,
+    })));
+    const stopMembers = subscribeDashboardMembers((items) => setMembership({ key, items }),
+      () => setMembership({ key, items: [], error: true }));
     return () => {
       stopFines();
       stopMembers();
-      setMembers([]);
     };
-  }, [isAslab]);
+  }, [subscriptionKey]);
 
   if (!pengguna) return null;
   if (!isAslab) {
@@ -61,8 +69,8 @@ export default function AslabDashboardScreen() {
     sessions: state.sesi ?? [],
     schedules: state.jadwal ?? [],
     classes: state.kelas,
-    classMembers: members,
-    fines,
+    classMembers: membership?.key === subscriptionKey ? membership?.items ?? [] : [],
+    fines: finance?.key === subscriptionKey ? finance?.items ?? [] : [],
     filter: period,
   });
 
@@ -75,6 +83,9 @@ export default function AslabDashboardScreen() {
       onRefresh={handleRefresh}
       refreshing={refreshing}
     >
+      {finance?.key === subscriptionKey && finance?.error ? (
+        <InfoBanner tone="warning" message="Data denda belum dapat diperbarui. Angka yang tampil mungkin belum lengkap. Tarik untuk memuat ulang." />
+      ) : null}
       {isLoading ? (
         <View style={styles.skeletonWrap}>
           <View style={styles.skeletonGrid}>
@@ -92,7 +103,7 @@ export default function AslabDashboardScreen() {
           metrics={metrics}
           period={period}
           onChangePeriod={setPeriod}
-          memberError={memberError}
+          memberError={membership?.key === subscriptionKey && membership?.error}
         />
       )}
     </ScreenContainer>

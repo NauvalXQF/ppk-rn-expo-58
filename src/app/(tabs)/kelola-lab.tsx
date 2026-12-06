@@ -14,6 +14,7 @@ import {
 } from '@/constants/theme';
 import { useAuth } from '@/contexts/AuthContext';
 import { BulkInsertModal } from '@/features/aslab/BulkInsertModal';
+import { CourseManagementModal } from '@/features/aslab/CourseManagementModal';
 import { ManageAsprakModal } from '@/features/aslab/ManageAsprakModal';
 import { MemberTransferModal } from '@/features/aslab/MemberTransferModal';
 import { LabManagementModal } from '@/features/maps/LabManagementModal';
@@ -108,11 +109,18 @@ export default function KelolaLabScreen() {
   const [bulkModalType, setBulkModalType] = useState<BulkType | null>(null);
   const [transferModalVisible, setTransferModalVisible] = useState(false);
   const [manageAsprakVisible, setManageAsprakVisible] = useState(false);
+  const [courseModalVisible, setCourseModalVisible] = useState(false);
   const [singleLabModalVisible, setSingleLabModalVisible] = useState(false);
   const [editingLabId, setEditingLabId] = useState<string | null>(null);
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    if (!feedbackSuccess || manageAsprakVisible) return;
+    const timer = setTimeout(() => setFeedbackSuccess(null), 2000);
+    return () => clearTimeout(timer);
+  }, [feedbackSuccess, manageAsprakVisible]);
 
   const handleRefresh = () => {
     setRefreshing(true);
@@ -140,7 +148,7 @@ export default function KelolaLabScreen() {
     setActionError(null);
     if (catalogReady && availableCourses.length > 0) return true;
     setActionError(catalogReady
-      ? 'Belum ada mata kuliah aktif. Minta pengelola menyiapkan katalog mata kuliah di Firestore.'
+      ? 'Belum ada mata kuliah aktif. Tambahkan mata kuliah terlebih dahulu melalui Kelola Matkul.'
       : 'Katalog mata kuliah belum terkonfirmasi. Periksa koneksi lalu coba lagi.');
     return false;
   }
@@ -215,12 +223,26 @@ export default function KelolaLabScreen() {
         {catalogError ? (
           <InfoBanner tone="warning" message="Katalog mata kuliah gagal dimuat dari Firestore." />
         ) : !actionError && catalogReady && availableCourses.length === 0 ? (
-          <InfoBanner tone="warning" message="Belum ada mata kuliah aktif. Minta pengelola menyiapkan katalog mata kuliah di Firestore." />
+          <InfoBanner tone="warning" message="Belum ada mata kuliah aktif. Tambahkan mata kuliah terlebih dahulu melalui Kelola Matkul." />
         ) : null}
 
         {/* 1. Pemilih Mata Kuliah */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Mata Kuliah</Text>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>Mata Kuliah</Text>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Kelola mata kuliah"
+              onPress={() => {
+                setActionError(null);
+                setCourseModalVisible(true);
+              }}
+              style={styles.manageCourseBtn}
+            >
+              <AppIcon name="book-open" size={13} color={Colors.primary} />
+              <Text style={styles.manageCourseBtnText}>+ Kelola Matkul</Text>
+            </TouchableOpacity>
+          </View>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -419,6 +441,23 @@ export default function KelolaLabScreen() {
         />
       ) : null}
 
+      {/* Course Management Modal */}
+      {courseModalVisible && pengguna ? (
+        <CourseManagementModal
+          visible={courseModalVisible}
+          actor={pengguna}
+          courses={courses}
+          writable={catalogReady}
+          onClose={() => setCourseModalVisible(false)}
+          onSuccess={(msg, savedCourse) => {
+            if (savedCourse?.aktif) {
+              setSelectedCourseId(savedCourse.id);
+            }
+            handleSuccess(msg);
+          }}
+        />
+      ) : null}
+
       {/* Single Lab Management Modal */}
       {singleLabModalVisible && pengguna ? (
         <LabManagementModal
@@ -467,6 +506,26 @@ const styles = StyleSheet.create({
   },
   section: {
     gap: Spacing.sm,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: Spacing.sm,
+  },
+  manageCourseBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: Radius.pill,
+    backgroundColor: Colors.primarySoft,
+  },
+  manageCourseBtnText: {
+    fontSize: FontSize.xs,
+    fontFamily: FontFamily.semibold,
+    color: Colors.primary,
   },
   sectionTitle: {
     fontSize: FontSize.sm,

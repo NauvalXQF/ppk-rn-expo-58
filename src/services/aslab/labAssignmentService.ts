@@ -4,6 +4,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   getDocsFromServer,
   query,
@@ -17,6 +18,7 @@ import {
 } from 'firebase/firestore';
 import { getFirebaseAuth, getFirebaseDb } from '@/config/firebase';
 import { kirimResetPassword, type ProfilPengguna } from '@/services/authService';
+import { assertNoParallelMembership, buildClassMemberId, listActiveMemberships, prepareMembershipCoordination } from '@/services/classMembership';
 import { getNgrokBypassHeaders, resolvePaymentApiOrigin } from '@/services/payments/paymentData';
 import type { AsprakRowData, BulkRowItem, LabRowData, PraktikanRowData } from './bulkCsvService';
 
@@ -82,6 +84,59 @@ type ProvisionUsersInput = {
   users: ProvisionUserInput[];
 };
 export type ProvisionUsersFn = (input: ProvisionUsersInput) => Promise<ProvisionUserResult[]>;
+
+// Keep confirmed rows for the same target and input during the lifetime of a preview.
+export function reuseConfirmedProvisioning(provision: ProvisionUsersFn): ProvisionUsersFn {
+  const confirmed = new Map<string, ProvisionUserResult>();
+  return async ({ users, ...target }) => {
+    const key = (row: ProvisionUserInput) => JSON.stringify([target, row]);
+    const unresolved = users.filter((row) => !confirmed.has(key(row)));
+    const fresh = new Map((unresolved.length ? await provision({ ...target, users: unresolved }) : [])
+      .map((result) => [result.rowId, result]));
+    return users.map((row) => {
+      const result = confirmed.get(key(row)) ?? fresh.get(row.rowId)
+        ?? { rowId: row.rowId, outcome: 'error' as const, code: 'PROVISIONING_RETRY' };
+      if (result.uid && (result.outcome === 'created' || result.outcome === 'existing')) confirmed.set(key(row), result);
+      return result;
+    });
+  };
+}
+
+const PROVISION_FAILURE_MESSAGES: Record<string, string> = {
+  PROVISIONING_PROFILE_UNCONFIRMED: 'akun Auth tersedia, penyimpanan profil belum terkonfirmasi.',
+  PROVISIONING_ACTIVATION_UNCONFIRMED: 'akun Auth dan profil tersedia, aktivasi belum terkonfirmasi.',
+  IDENTITY_REVIEW_REQUIRED:
+    'profil akun existing belum memiliki NIM/NIP terverifikasi; lengkapi profil melalui admin terotorisasi lalu ulangi baris ini (IDENTITY_REVIEW_REQUIRED).',
+  IDENTITY_MISMATCH:
+    'NIM/NIP pada CSV tidak cocok dengan profil akun existing (IDENTITY_MISMATCH).',
+  IDENTITY_IN_USE:
+    'NIM/NIP sudah dipakai oleh akun lain (IDENTITY_IN_USE).',
+  ROLE_MISMATCH:
+    'peran akun existing tidak sesuai dengan target impor (ROLE_MISMATCH).',
+  ACCOUNT_DISABLED:
+    'akun existing dalam status nonaktif (ACCOUNT_DISABLED).',
+  ACCOUNT_CREATION_DISABLED:
+    'pembuatan akun baru belum diaktifkan pada backend (ACCOUNT_CREATION_DISABLED).',
+  DUPLICATE_ROW:
+    'email atau NIM/NIP duplikat dalam daftar impor (DUPLICATE_ROW).',
+  INVALID_ROW:
+    'format email, nama, atau NIM/NIP tidak valid (INVALID_ROW).',
+  PROFILE_REVIEW_REQUIRED:
+    'profil akun existing perlu ditinjau karena data email atau UID tidak konsisten (PROFILE_REVIEW_REQUIRED).',
+  ACCOUNT_RESERVATION_CONFLICT:
+    'reservasi akun bentrok; periksa kembali data baris ini (ACCOUNT_RESERVATION_CONFLICT).',
+  ACCOUNT_CHANGED_RETRY:
+    'data akun berubah saat proses; coba ulangi baris ini (ACCOUNT_CHANGED_RETRY).',
+  PROVISIONING_RETRY:
+    'proses akun belum selesai; coba ulangi baris ini (PROVISIONING_RETRY).',
+};
+
+export function describeProvisionFailure(code?: string): string {
+  if (code && PROVISION_FAILURE_MESSAGES[code]) {
+    return PROVISION_FAILURE_MESSAGES[code];
+  }
+  return code ?? 'PROVISIONING_FAILED';
+}
 
 const MAX_PROVISION_BATCH_ROWS = 100;
 const MAX_PROVISION_BODY_BYTES = 14_000;
@@ -212,6 +267,35 @@ export async function provisionBulkUsersViaBackend(input: ProvisionUsersInput): 
   return input.users.map(({ rowId }) => byRowId.get(rowId) ?? { rowId, outcome: 'error', code: 'PROVISIONING_RETRY' });
 }
 
+export async function provisionSingleAsprak(
+  actor: ProfilPengguna, target: { courseId: string; classId: string }, input: AsprakRowData,
+) {
+  if (actor.role !== 'aslab') throw new Error('Hanya Aslab yang dapat membuat akun Asprak.');
+  if (getFirebaseAuth().currentUser?.uid !== actor.uid) throw new Error('Sesi Aslab sudah berubah. Silakan masuk kembali.');
+  const nama = input.nama.trim();
+  const email = input.email.trim().toLowerCase();
+  const nip = input.nip.trim();
+  if (nama.length < 2 || nama.length > 120 || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    || !/^[A-Za-z0-9-]{2,32}$/.test(nip)) {
+    throw new Error('Masukkan nama, email valid, dan NIP 2–32 karakter (huruf, angka, atau tanda hubung).');
+  }
+  const [result] = await provisionBulkUsersViaBackend({
+    ...target, users: [{ rowId: 'single-asprak', role: 'asprak', nama, email, nip }],
+  });
+  if (!result?.uid || (result.outcome !== 'created' && result.outcome !== 'existing')) {
+    if (result?.code === 'ACCOUNT_CREATION_DISABLED') throw new Error('Pembuatan akun belum diaktifkan pada backend.');
+    if (result?.outcome === 'conflict') {
+      throw new Error(`Email atau identitas perlu diperiksa: ${describeProvisionFailure(result.code)}`);
+    }
+    throw new Error(`Akun belum terkonfirmasi (${result?.code ?? 'PROVISIONING_RETRY'}). Coba lagi dengan data yang sama.`);
+  }
+  return {
+    account: { uid: result.uid, nama, email, nip },
+    created: result.outcome === 'created',
+    activationEmailFailed: result.activationEmailFailed === true,
+  };
+}
+
 function parseFiniteOrDefault(raw: unknown, fallback: number): number {
   const num = Number(raw);
   return Number.isFinite(num) ? num : fallback;
@@ -327,17 +411,22 @@ export async function commitBulkPraktikan(
   const errors: string[] = [];
   const members: { rowId: string; index: number; uid: string; nim: string; nama: string }[] = [];
   const committedRowIds: string[] = [];
-
+  const assignedUids = new Set<string>();
   for (const row of validRows) {
     const res = resultByRowId.get(row.id);
     if (!res || (res.outcome !== 'created' && res.outcome !== 'existing') || !res.uid) {
       errors.push(
-        `Baris ${row.index} (${row.data.email}): ${res?.code ?? 'PROVISIONING_FAILED'}`,
+        `Baris ${row.index} (${row.data.email}): ${describeProvisionFailure(res?.code)}`,
       );
       continue;
     }
 
     const uid = res.uid;
+    if (assignedUids.has(uid)) {
+      errors.push(`Baris ${row.index}: akun Praktikan duplikat.`);
+      continue;
+    }
+    assignedUids.add(uid);
     const nim = row.data.nim.trim();
     members.push({ rowId: row.id, index: row.index, uid, nim, nama: row.data.nama.trim() });
     if (res.activationEmailFailed) {
@@ -345,13 +434,29 @@ export async function commitBulkPraktikan(
     }
   }
 
-  // Satu akses profil per anggota, ditambah profil Aslab dan dokumen kelas.
-  for (let start = 0; start < members.length; start += 15) {
-    const chunk = members.slice(start, start + 15);
+  // Rules verify both sides of each membership write plus the learner profile.
+  const chunkSize = 5;
+  for (let start = 0; start < members.length; start += chunkSize) {
+    const chunk = members.slice(start, start + chunkSize);
     try {
+      const candidates = await Promise.all(chunk.map(({ uid }) => listActiveMemberships(db, uid)));
       await runTransaction(db, async (tx) => {
-        const refs = chunk.map(({ uid }) => doc(db, 'classMembers', `${classId}_${uid}`));
-        const snapshots = await Promise.all(refs.map((ref) => tx.get(ref)));
+        const refs = chunk.map(({ uid }) => doc(db, 'classMembers', buildClassMemberId(classId, uid)));
+        const [target, ...snapshots] = await Promise.all([
+          tx.get(doc(db, 'classes', classId)), ...refs.map((ref) => tx.get(ref)),
+        ]);
+        const classroom = target.data();
+        if (!classroom || classroom.praktikumId !== courseId || classroom.archived === true || classroom.aktif === false) {
+          throw new Error('Kelas tujuan harus aktif dan sesuai mata kuliah.');
+        }
+        await Promise.all(chunk.map(({ uid }, index) =>
+          assertNoParallelMembership(db, tx, candidates[index], uid, courseId, refs[index].id)));
+        const coordinates = await Promise.all(chunk.map(({ uid }, index) => {
+          const pointer = { memberId: refs[index].id, classId };
+          return prepareMembershipCoordination(db, tx, uid, courseId,
+            snapshots[index].data()?.active === true ? pointer : undefined, pointer);
+        }));
+        coordinates.forEach((write) => write());
         chunk.forEach(({ uid, nim, nama }, index) => {
           tx.set(refs[index], {
             uid, nim, nama,
@@ -362,8 +467,12 @@ export async function commitBulkPraktikan(
           }, { merge: true });
         });
       });
-    } catch {
-      errors.push(`Penyimpanan baris ${chunk.map(({ index }) => index).join(', ')} belum terkonfirmasi. Coba lagi.`);
+    } catch (cause) {
+      const detail = cause instanceof Error ? ` ${cause.message}` : '';
+      for (const { index, rowId } of members.slice(start)) {
+        const account = resultByRowId.get(rowId)?.outcome === 'created' ? 'Akun dan profil dibuat.' : 'Akun dan profil existing terverifikasi.';
+        errors.push(`Baris ${index}: ${account} Keanggotaan ${chunk.some((item) => item.rowId === rowId) ? 'belum terkonfirmasi.' + detail : 'belum diproses.'}`);
+      }
       break;
     }
     committedRowIds.push(...chunk.map(({ rowId }) => rowId));
@@ -410,16 +519,21 @@ export async function commitBulkAsprak(
   const db = getFirebaseDb();
   const errors: string[] = [];
   const committedRowIds: string[] = [];
+  const targetRows: typeof validRows = [];
   const targets = new Map<string, { uid: string; nama: string; email: string; nip: string }>();
 
   for (const row of validRows) {
     const res = resultByRowId.get(row.id);
     if (!res || (res.outcome !== 'created' && res.outcome !== 'existing') || !res.uid) {
-      errors.push(`Baris ${row.index} (${row.data.email}): ${res?.code ?? 'PROVISIONING_FAILED'}`);
+      errors.push(`Baris ${row.index} (${row.data.email}): ${describeProvisionFailure(res?.code)}`);
+      continue;
+    }
+    if (targets.has(res.uid)) {
+      errors.push(`Baris ${row.index}: akun Asprak duplikat.`);
       continue;
     }
     targets.set(res.uid, { uid: res.uid, ...row.data });
-    committedRowIds.push(row.id);
+    targetRows.push(row);
     if (res.activationEmailFailed) {
       errors.push(`Baris ${row.index}: email aktivasi gagal dikirim. Pengguna dapat memakai Lupa password.`);
     }
@@ -427,20 +541,29 @@ export async function commitBulkAsprak(
 
   if (targets.size > 0) {
     const classRef = doc(db, 'classes', classId);
-    await runTransaction(db, async (tx) => {
-      await tx.get(classRef);
-      const assignments = await Promise.all([...targets.values()].map(async (asprak) => ({
-        asprak, pair: await readClassAssignmentPair(tx, classId, asprak.uid),
-      })));
-      for (const { asprak, pair } of assignments) {
-        activateClassAssignmentPair(tx, pair, classId, courseId, asprak, actor.uid);
-      }
-      tx.update(classRef, {
-        asprakUids: arrayUnion(...targets.keys()),
-        updatedAt: serverTimestamp(),
-        updatedBy: actor.uid,
+    try {
+      await runTransaction(db, async (tx) => {
+        await tx.get(classRef);
+        const assignments = await Promise.all([...targets.values()].map(async (asprak) => ({
+          asprak, pair: await readClassAssignmentPair(tx, classId, asprak.uid),
+        })));
+        for (const { asprak, pair } of assignments) {
+          activateClassAssignmentPair(tx, pair, classId, courseId, asprak, actor.uid);
+        }
+        tx.update(classRef, {
+          asprakUids: arrayUnion(...targets.keys()),
+          updatedAt: serverTimestamp(),
+          updatedBy: actor.uid,
+        });
       });
-    });
+      committedRowIds.push(...targetRows.map(({ id }) => id));
+    } catch (cause) {
+      const detail = cause instanceof Error ? ` ${cause.message}` : '';
+      for (const row of targetRows) {
+        const account = resultByRowId.get(row.id)?.outcome === 'created' ? 'Akun dan profil dibuat.' : 'Akun dan profil existing terverifikasi.';
+        errors.push(`Baris ${row.index}: ${account} Penugasan belum terkonfirmasi.${detail}`);
+      }
+    }
   }
 
   return { successCount: committedRowIds.length, errors, committedRowIds };
@@ -486,11 +609,10 @@ export async function transferPraktikan(
   }
 
   const db = getFirebaseDb();
-  const oldDocId =
-    member.id ||
-    (member.classId ? `${member.classId}_${uid}` : `${fromClassId}_${uid}`);
+  const oldDocId = member.id || buildClassMemberId(member.classId || fromClassId, uid);
   const oldRef = doc(db, 'classMembers', oldDocId);
-  const newRef = doc(db, 'classMembers', `${toClassId}_${uid}`);
+  const newRef = doc(db, 'classMembers', buildClassMemberId(toClassId, uid));
+  const candidates = await listActiveMemberships(db, uid);
   await runTransaction(db, async (tx) => {
     const [source, existingDest, originClass, targetClass] = await Promise.all([
       tx.get(oldRef), tx.get(newRef), tx.get(doc(db, 'classes', fromClassId)), tx.get(doc(db, 'classes', toClassId)),
@@ -505,6 +627,10 @@ export async function transferPraktikan(
     if (membership?.uid !== uid || membership.classId !== fromClassId || membership.active !== true) {
       throw new Error('Keanggotaan Praktikan asal sudah tidak aktif atau tidak dapat diverifikasi.');
     }
+    await assertNoParallelMembership(db, tx, candidates, uid, origin.praktikumId, newRef.id, oldDocId);
+    const coordinate = await prepareMembershipCoordination(db, tx, uid, origin.praktikumId,
+      { memberId: oldDocId, classId: fromClassId }, { memberId: newRef.id, classId: toClassId });
+    coordinate();
     tx.update(oldRef, {
       active: false,
       updatedAt: serverTimestamp(),
@@ -641,20 +767,21 @@ async function getActiveClassAssignments(classId: string, uid?: string) {
   return current.docs;
 }
 
-export async function fetchClassAspraks(classId: string): Promise<ClassAssignment[]> {
+export async function fetchClassAspraks(classId: string, serverOnly = false): Promise<ClassAssignment[]> {
   const db = getFirebaseDb();
+  const read = serverOnly ? getDocFromServer : getDoc;
   const [assignments, classSnap] = await Promise.all([
     getActiveClassAssignments(classId),
-    getDoc(doc(db, 'classes', classId)),
+    read(doc(db, 'classes', classId)),
   ]);
   const summary = classSnap.data()?.asprakUids;
   const candidates: string[] = Array.isArray(summary) ? summary.filter((value) => typeof value === 'string') : [];
   const profiles = assignments.some((item) => !item.data()?.uid) || candidates.length
-    ? await fetchAvailableAspraks() : [];
+    ? await fetchAvailableAspraks(serverOnly) : [];
   const byId = new Map(profiles.map((item) => [`${classId}_${item.uid}`, item]));
   const seen = new Set(assignments.map((item) => item.id));
   const sparse = await Promise.all(candidates.filter((uid) => !seen.has(`${classId}_${uid}`))
-    .map((uid) => getDoc(doc(db, 'classAssignments', `${classId}_${uid}`))));
+    .map((uid) => read(doc(db, 'classAssignments', `${classId}_${uid}`))));
   const byUid = new Map<string, ClassAssignment>();
   for (const d of [...assignments, ...sparse]) {
     const data = d.data();
@@ -680,13 +807,13 @@ export interface AvailableAsprak {
   role: string;
 }
 
-export async function fetchAvailableAspraks(): Promise<AvailableAsprak[]> {
+export async function fetchAvailableAspraks(serverOnly = false): Promise<AvailableAsprak[]> {
   const db = getFirebaseDb();
   const q = query(
     collection(db, 'users'),
     where('role', 'in', ['asprak', 'asisten']),
   );
-  const snap = await getDocs(q);
+  const snap = await (serverOnly ? getDocsFromServer(q) : getDocs(q));
   return snap.docs
     .map((d) => {
       const data = d.data() as Record<string, unknown>;
@@ -807,9 +934,3 @@ export async function unassignAsprakFromClass(
     });
   });
 }
-
-/** @deprecated Gunakan `assignSingleAsprakToClass`. */
-export const assignSingleAsprakToLab = assignSingleAsprakToClass;
-
-/** @deprecated Gunakan `unassignAsprakFromClass`. */
-export const unassignAsprakFromLab = unassignAsprakFromClass;

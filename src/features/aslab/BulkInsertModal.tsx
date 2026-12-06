@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Modal,
   ScrollView,
@@ -42,6 +42,8 @@ import {
   commitBulkPraktikan,
   fetchActiveClasses,
   matchesPraktikanImportTarget,
+  provisionBulkUsersViaBackend,
+  reuseConfirmedProvisioning,
 } from '@/services/aslab/labAssignmentService';
 import { BulkPreviewScrollList } from './BulkPreviewScrollList';
 
@@ -99,6 +101,8 @@ export function BulkInsertModal({
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const savingRef = useRef(false);
+  const [provisionUsers, setProvisionUsers] = useState(() => reuseConfirmedProvisioning(provisionBulkUsersViaBackend));
   const [pickedFileName, setPickedFileName] = useState<string | null>(null);
   const [classes, setClasses] = useState<Awaited<ReturnType<typeof fetchActiveClasses>>>([]);
   const [selectedClassId, setSelectedClassId] = useState('');
@@ -146,6 +150,7 @@ export function BulkInsertModal({
         : 'daftar-asprak.csv';
 
   function handleReset() {
+    setProvisionUsers(() => reuseConfirmedProvisioning(provisionBulkUsersViaBackend));
     setStep('upload');
     setCsvInput('');
     setLabRows([]);
@@ -157,6 +162,7 @@ export function BulkInsertModal({
   }
 
   function handleClose() {
+    if (savingRef.current) return;
     handleReset();
     onClose();
   }
@@ -315,6 +321,8 @@ export function BulkInsertModal({
   }
 
   async function handleCommit() {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setSaveError(null);
 
@@ -322,10 +330,12 @@ export function BulkInsertModal({
       let successCount = 0;
       let errors: string[] = [];
       let successMsg = '';
+      let savedIndices: number[] = [];
 
       if (type === 'laboratorium') {
         const result = await commitBulkLaboratorium(actor, courseId, courseNama, labRows);
         const committed = new Set(result.committedRowIds);
+        savedIndices = labRows.filter(({ id }) => committed.has(id)).map(({ index }) => index);
         if (result.errors.length) setLabRows((rows) => rows.filter((row) => !committed.has(row.id)));
         successCount = result.successCount;
         errors = result.errors;
@@ -338,8 +348,10 @@ export function BulkInsertModal({
         const result = await commitBulkPraktikan(actor, previewTarget.labId ?? '', praktikanRows, {
           courseId: previewTarget.courseId,
           classId: previewTarget.classId,
+          provisionUsers,
         });
         const committed = new Set(result.committedRowIds);
+        savedIndices = praktikanRows.filter(({ id }) => committed.has(id)).map(({ index }) => index);
         if (result.errors.length) setPraktikanRows((rows) => rows.filter((row) => !committed.has(row.id)));
         successCount = result.successCount;
         errors = result.errors;
@@ -349,8 +361,9 @@ export function BulkInsertModal({
           setStep('upload');
           throw new Error('Tujuan impor berubah. Buat pratinjau ulang sebelum menyimpan.');
         }
-        const result = await commitBulkAsprak(actor, previewTarget.classId, previewTarget.courseId, asprakRows);
+        const result = await commitBulkAsprak(actor, previewTarget.classId, previewTarget.courseId, asprakRows, { provisionUsers });
         const committed = new Set(result.committedRowIds);
+        savedIndices = asprakRows.filter(({ id }) => committed.has(id)).map(({ index }) => index);
         if (result.errors.length) setAsprakRows((rows) => rows.filter((row) => !committed.has(row.id)));
         successCount = result.successCount;
         errors = result.errors;
@@ -359,15 +372,17 @@ export function BulkInsertModal({
 
       if (errors.length > 0) {
         const summary = `${successCount} baris berhasil disimpan.\n• ${errors.join('\n• ')}`;
-        setSaveError(summary);
+        setSaveError(savedIndices.length ? `Baris tersimpan: ${savedIndices.join(', ')}.\n${summary}` : summary);
         return;
       }
 
+      handleReset();
+      onClose();
       onSuccess(successMsg);
-      handleClose();
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Penyimpanan data bulk gagal.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -488,6 +503,7 @@ export function BulkInsertModal({
             <View style={styles.previewContainer}>
               <TouchableOpacity
                 style={styles.backToUploadBtn}
+                disabled={saving}
                 onPress={() => setStep('upload')}
               >
                 <AppIcon name="chevron-left" size={16} color={Colors.primary} />

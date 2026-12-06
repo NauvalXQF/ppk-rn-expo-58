@@ -80,6 +80,7 @@ test('trusted practicum API preserves geofence, payment evidence, ownership and 
       ['classMembers/' + ppkB + '_' + member]: { classId: ppkB, uid: member, active: true },
       ['classMembers/' + ppkB + '_' + other]: { classId: ppkB, uid: other, active: true },
       ['classMembers/' + ppkD + '_' + absent]: { classId: ppkD, uid: absent, active: false },
+      ['classMembers/' + namespace + '-legacy']: { classId: ppkB, uid: absent, active: true },
       ['classAssignments/' + ppkB + '_' + staff]: { classId: ppkB, courseId: course, uid: staff, active: true },
     };
     const seed = db.batch();
@@ -127,7 +128,21 @@ test('trusted practicum API preserves geofence, payment evidence, ownership and 
       assert.deepEqual(await (await request('activity-notifications', staff, event)).json(), { queued: 0 });
       const recipientRecords = await db.collection('notifications').where('recipientUid', '==', member).get();
       assert.equal(recipientRecords.docs.some((record) => record.get('classId') === ppkB && record.get('labId') === labB
-        && record.get('type') === 'session_opened' && record.get('title') !== 'untrusted'), true);
+        && record.get('type') === 'session_opened' && record.get('status') === 'queued' && record.get('title') !== 'untrusted'), true);
+      const scheduleId = namespace + '-schedule';
+      await db.doc('schedules/' + scheduleId).set({ classId: ppkB, labId: labB, courseId: course });
+      const scheduleChange = { type: 'schedule_changed', scheduleId };
+      assert.deepEqual(await (await request('activity-notifications', staff, scheduleChange)).json(), { queued: 2 });
+      assert.deepEqual(await (await request('activity-notifications', staff, scheduleChange)).json(), { queued: 0 });
+      const requestId = oldSession + '_' + member;
+      await db.doc('leaveRequests/' + requestId).set({ sessionId: oldSession, classId: ppkB, uid: member,
+        status: 'rejected', reviewedAt: Timestamp.now(), reviewedBy: staff });
+      const leaveEvent = { type: 'leave_decided', requestId, recipientUid: other };
+      assert.equal((await request('activity-notifications', admin, leaveEvent)).status, 403);
+      assert.deepEqual(await (await request('activity-notifications', staff, leaveEvent)).json(), { queued: 1 });
+      assert.deepEqual(await (await request('activity-notifications', staff, leaveEvent)).json(), { queued: 0 });
+      const otherInbox = await (await request('notification-inbox', other)).json();
+      assert.equal(otherInbox.some((item) => item.type === 'leave_decided'), false);
       assert.deepEqual(await (await request('notification-inbox', absent)).json(), []);
       await db.doc('classAssignments/' + ppkB + '_' + staff).update({ active: false });
       assert.equal((await request('activity-notifications', staff, event)).status, 403);

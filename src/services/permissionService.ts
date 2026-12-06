@@ -508,17 +508,15 @@ export async function submitLeaveRequest(
   // Simpan pengajuan terlebih dahulu dengan status `pending` agar tidak hilang bila AI gagal.
   const created = await repository.createLeaveRequest(payload);
 
-  const aiResult = {
-    ...(await classifyLeaveReason(created.reason, options.aiConfig)),
-    reportedByClient: true,
-  };
-  const updatedAt = nowFn().toISOString();
-
   try {
+    const aiResult = {
+      ...(await classifyLeaveReason(created.reason, options.aiConfig)),
+      reportedByClient: true,
+    };
     const updated = await repository.updateAiClassification(
       created.id,
       aiResult,
-      updatedAt,
+      nowFn().toISOString(),
     );
 
     return {
@@ -528,17 +526,17 @@ export async function submitLeaveRequest(
   } catch (error) {
     // Jika asisten sudah memutuskan izin sebelum respons AI tiba,
     // biarkan keputusan asisten tetap final tanpa error palsu.
-    if (
-      error instanceof PermissionConflictError ||
-      error instanceof PermissionAuthorizationError
-    ) {
+    if (error instanceof PermissionConflictError) {
       return {
         request: created,
         aiWarning:
           'Keputusan asisten sudah tercatat sebelum hasil klasifikasi AI selesai.',
       };
     }
-    throw error;
+    return {
+      request: created,
+      aiWarning: 'Hasil klasifikasi AI belum dapat dikonfirmasi. Ulangi klasifikasi dari riwayat pengajuan.',
+    };
   }
 }
 

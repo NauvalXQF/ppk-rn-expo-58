@@ -333,7 +333,8 @@ service cloud.firestore {
       }
 
       allow read: if isAslab() || isAssignedAsprak(classId) || isAnggotaKelas(classId);
-      allow create: if validClass(request.resource.data);
+      allow create: if validClass(request.resource.data)
+        && activeCourse(request.resource.data.praktikumId);
       allow update: if managesCourse(resource.data.get('praktikumId', null))
         && request.resource.data.praktikumId == resource.data.praktikumId
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['labId'])
@@ -341,7 +342,57 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function membershipCoordinationReady() {
+      return get(/databases/$(database)/documents/membershipCoordinationConfig/rollout).data.ready == true;
+    }
+
+    function membershipCoordinate(uid, courseId) {
+      return /databases/$(database)/documents/membershipCoordination/$(uid)/courses/$(courseId);
+    }
+
+    match /membershipCoordinationConfig/{id} {
+      allow get: if isAslab() && id == 'rollout';
+      allow list, write: if false;
+    }
+
+    match /membershipCoordination/{uid}/courses/{courseId} {
+      function hasActiveCanonicalMember(pointer) {
+        let member = getAfter(/databases/$(database)/documents/classMembers/$(pointer.memberId)).data;
+        return pointer.keys().hasOnly(['memberId', 'classId'])
+          && isDocumentId(pointer.classId)
+          && pointer.memberId == pointer.classId + '_' + uid
+          && member.uid == uid && member.classId == pointer.classId && member.active == true
+          && classAfter(pointer.classId).praktikumId == courseId;
+      }
+
+      function previousMemberDeactivated() {
+        let previous = getAfter(/databases/$(database)/documents/classMembers/$(resource.data.memberId)).data;
+        return previous.uid == uid && previous.classId == resource.data.classId
+          && classAfter(previous.classId).praktikumId == courseId && previous.active == false;
+      }
+
+      allow get: if isAslab();
+      allow create: if isAslab() && membershipCoordinationReady()
+        && hasActiveCanonicalMember(request.resource.data);
+      allow update: if isAslab() && membershipCoordinationReady()
+        && previousMemberDeactivated() && hasActiveCanonicalMember(request.resource.data);
+      allow delete: if isAslab() && membershipCoordinationReady() && previousMemberDeactivated();
+    }
+
     match /classMembers/{memberId} {
+      function coordinatedActiveMember(data) {
+        let course = classAfter(data.classId).praktikumId;
+        let pointer = getAfter(membershipCoordinate(data.uid, course)).data;
+        return pointer.memberId == memberId && pointer.classId == data.classId;
+      }
+
+      function coordinateReleased(data) {
+        let course = classAfter(data.classId).praktikumId;
+        let path = membershipCoordinate(data.uid, course);
+        let previous = get(path).data;
+        return previous.memberId == memberId && previous.classId == data.classId
+          && (!existsAfter(path) || getAfter(path).data.memberId != memberId);
+      }
       function identitasAnggotaValid(data) {
         return data.classId is string && data.classId.size() > 0
           && data.uid is string && data.uid.size() > 0
@@ -378,22 +429,25 @@ service cloud.firestore {
       allow read: if isAslab()
         || isAssignedAsprak(resource.data.classId)
         || (isPraktikan() && resource.data.uid == request.auth.uid);
-      allow create: if managesClass(request.resource.data.classId)
+      allow create: if membershipCoordinationReady() && managesClass(request.resource.data.classId)
         && request.resource.data.keys().hasOnly(['classId', 'uid', 'nama', 'nim', 'active', 'createdAt', 'updatedAt'])
         && identitasAnggotaValid(request.resource.data)
         && request.resource.data.active == true
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
-        && dapatAktifkanAnggota(request.resource.data);
-      allow update: if (managesClass(resource.data.classId)
+        && dapatAktifkanAnggota(request.resource.data)
+        && coordinatedActiveMember(request.resource.data);
+      allow update: if membershipCoordinationReady() && ((managesClass(resource.data.classId)
         && identitasAnggotaValid(request.resource.data)
         && request.resource.data.updatedAt == request.time
         && (
           (hanyaFieldBerubah(['nama', 'nim', 'active', 'updatedAt'])
             && request.resource.data.active == true
-            && dapatAktifkanAnggota(request.resource.data))
-          || (hanyaFieldBerubah(['active', 'updatedAt']) && request.resource.data.active == false)
-        )) || (isAslab() && 'transferredToClassId' in request.resource.data && transferAnggotaLegacy());
+            && dapatAktifkanAnggota(request.resource.data) && coordinatedActiveMember(request.resource.data))
+          || (hanyaFieldBerubah(['active', 'updatedAt']) && request.resource.data.active == false
+            && coordinateReleased(resource.data))
+        )) || (isAslab() && 'transferredToClassId' in request.resource.data && transferAnggotaLegacy()
+          && coordinateReleased(resource.data)));
       allow delete: if false;
     }
 

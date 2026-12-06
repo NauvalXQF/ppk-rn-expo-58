@@ -1,12 +1,10 @@
 import {
   collection,
   doc,
-  getDoc,
   onSnapshot,
   query,
   runTransaction,
   serverTimestamp,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 
@@ -115,23 +113,14 @@ export const firestorePermissionRepository: PermissionRepository = {
       const db = getFirebaseDb();
       const docRef = doc(db, KOLEKSI_LEAVE_REQUESTS, requestId);
 
-      // Hanya menulis field `ai` dan `updatedAt` agar mematuhi `hanyaFieldBerubah(['ai', 'updatedAt'])`.
-      await updateDoc(docRef, {
-        ai: serializeAiForFirestore(aiClassification),
-        updatedAt: serverTimestamp(),
-      });
-
-      const snapshot = await getDoc(docRef);
-      if (snapshot.exists()) {
-        return fromFirestoreLeaveRequestDoc(
-          snapshot.id,
-          snapshot.data() as Record<string, unknown>,
-        );
-      }
-
-      return fromFirestoreLeaveRequestDoc(requestId, {
-        ai: serializeAiForFirestore(aiClassification),
-        updatedAt,
+      return await runTransaction(db, async (tx) => {
+        const snapshot = await tx.get(docRef);
+        const current = snapshot.data();
+        if (!current) throw new PermissionValidationError('Pengajuan izin tidak ditemukan.');
+        if (current.status !== 'pending') throw new PermissionConflictError('Pengajuan izin sudah diputuskan.');
+        const ai = serializeAiForFirestore(aiClassification);
+        tx.update(docRef, { ai, updatedAt: serverTimestamp() });
+        return fromFirestoreLeaveRequestDoc(requestId, { ...current, ai, updatedAt });
       });
     } catch (error) {
       throw mapFirestorePermissionError(error);

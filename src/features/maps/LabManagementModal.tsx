@@ -11,7 +11,7 @@ import {
   validRadius,
   type LaboratoryCourse,
 } from '@/services/maps/laboratories';
-import { archiveLaboratory, saveLaboratory } from '@/services/maps/laboratoryService';
+import { archiveLaboratory, retryLaboratorySynchronization, saveLaboratory, type LaboratorySaveResult } from '@/services/maps/laboratoryService';
 import type { Laboratory, LaboratoryCoordinates } from '@/types/laboratory';
 import * as Location from 'expo-location';
 import { useEffect, useRef, useState } from 'react';
@@ -81,6 +81,7 @@ export function LabManagementModal({
   });
   const [error, setError] = useState<string>();
   const [success, setSuccess] = useState<string>();
+  const [syncWarning, setSyncWarning] = useState<Extract<LaboratorySaveResult, { status: 'SAVED_WITH_SYNC_ERROR' }>>();
   const [selectedCourseId, setSelectedCourseId] = useState(initialCourseId);
   const [busy, setBusy] = useState(false);
   const [locating, setLocating] = useState(false);
@@ -114,17 +115,26 @@ export function LabManagementModal({
     setConfirmArchive(false);
   }
 
-  async function write(operation: () => Promise<void>, confirmation: string) {
+  async function write(operation: () => Promise<LaboratorySaveResult | void>, confirmation: string) {
     if (inFlight.current || !writable) return;
     inFlight.current = true;
     setBusy(true);
     setError(undefined);
     setSuccess(undefined);
     try {
-      await operation();
+      const result = await operation();
+      if (result?.status === 'FAILED') throw result.cause;
       if (mounted.current) {
         reset();
-        setSuccess(confirmation);
+        if (result?.status === 'SAVED_WITH_SYNC_ERROR') {
+          setSyncWarning(result);
+        } else {
+          if (result?.status === 'SAVED') {
+            const { laboratoryId } = result;
+            setSyncWarning((previous) => previous?.laboratoryId === laboratoryId ? undefined : previous);
+          }
+          setSuccess(confirmation);
+        }
       }
     } catch (cause) {
       if (!mounted.current) return;
@@ -211,6 +221,15 @@ export function LabManagementModal({
       {busy ? <InfoBanner message="Menunggu Firestore mengonfirmasi penyimpanan…" /> : null}
       {error ? <InfoBanner tone="danger" message={error} /> : null}
       {success ? <InfoBanner tone="success" message={success} /> : null}
+      {syncWarning ? (
+        <>
+          <InfoBanner tone="warning" message={`Laboratorium tersimpan. ${syncWarning.updatedSessions} sesi diperbarui sebelum ${syncWarning.error.stage === 'sessions-query' ? 'pemuatan sesi' : 'sinkronisasi sesi'} gagal${syncWarning.error.code ? ` (${syncWarning.error.code})` : ''}.`} />
+          {!draft ? <AppButton label="Ulangi sinkronisasi sesi" variant="secondary" disabled={!writable || busy}
+            onPress={() => void write(
+              () => retryLaboratorySynchronization(actor, syncWarning.laboratoryId), 'Sinkronisasi sesi berhasil.',
+            )} /> : null}
+        </>
+      ) : null}
       {!draft ? (
         <>
           <AppButton label="Tambah laboratorium" onPress={() => edit()} disabled={!writable || busy || activeCourses.length === 0} />

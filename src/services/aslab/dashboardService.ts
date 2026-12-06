@@ -3,7 +3,6 @@ import type { Laboratory } from '@/types/laboratory';
 import type { Jadwal, Kelas, Sesi } from '@/types/models';
 import {
   collection,
-  getDocs,
   onSnapshot,
   query,
   where,
@@ -121,7 +120,7 @@ export function calculateDashboardMetrics({
   sessions: Sesi[];
   schedules?: Jadwal[];
   classes?: Kelas[];
-  classMembers?: { uid?: string; classId: string; active?: boolean }[];
+  classMembers?: { id?: string; uid?: string; classId: string; active?: boolean }[];
   fines?: FineRecord[];
   filter: PeriodFilter;
   referenceDate?: Date;
@@ -163,9 +162,10 @@ export function calculateDashboardMetrics({
   const totalBilled = fineTotalPaid + fineTotalUnpaid;
   const paymentRatio = totalBilled > 0 ? fineTotalPaid / totalBilled : 0;
 
-  // Total unique active praktikan
+  // Count active membership documents, including memberships in different courses for the same UID.
   const activeMembers = classMembers.filter((m) => m.active === true);
-  const totalPraktikan = activeMembers.length;
+  const totalPraktikan = new Set(activeMembers.filter(({ uid, classId }) => uid && classId)
+    .map(({ id, uid, classId }) => id ? JSON.stringify([id]) : JSON.stringify([classId, uid]))).size;
   const classrooms = new Map(classes.filter((item) => item.aktif !== false && item.archived !== true).map((item) => [item.id, item]));
   const membersByClass = new Map<string, Set<string>>();
   for (const { classId, uid } of activeMembers) {
@@ -246,15 +246,15 @@ export function calculateDashboardMetrics({
 }
 
 export function subscribeDashboardMembers(
-  onUpdate: (members: { uid: string; classId: string; active: true }[]) => void,
+  onUpdate: (members: { id: string; uid: string; classId: string; active: true }[]) => void,
   onError: (error: Error) => void,
 ) {
   return onSnapshot(query(collection(getFirebaseDb(), 'classMembers'), where('active', '==', true)), (snapshot) => {
-    const members = new Map<string, { uid: string; classId: string; active: true }>();
+    const members = new Map<string, { id: string; uid: string; classId: string; active: true }>();
     for (const item of snapshot.docs) {
       const { uid, classId } = item.data();
       if (typeof uid === 'string' && uid && typeof classId === 'string' && classId) {
-        members.set(JSON.stringify([classId, uid]), { uid, classId, active: true });
+        members.set(item.id, { id: item.id, uid, classId, active: true });
       }
     }
     onUpdate([...members.values()]);
@@ -269,44 +269,6 @@ function toIsoStringOrNull(val: unknown): string | null {
     return (val as { toDate: () => Date }).toDate().toISOString();
   }
   return null;
-}
-
-export async function fetchDashboardFines(): Promise<FineRecord[]> {
-  try {
-    const db = getFirebaseDb();
-    const [finesSnap, paymentsSnap] = await Promise.all([
-      getDocs(collection(db, 'fines')),
-      getDocs(collection(db, 'payments')),
-    ]);
-    const settledByFineId = new Map<string, { settledAt: string | null; method: string | null }>();
-    for (const p of paymentsSnap.docs) {
-      const pData = p.data();
-      if (pData.status === 'success' && typeof pData.fineId === 'string') {
-        const settled = toIsoStringOrNull(pData.settledAt);
-        const method =
-          typeof pData.paymentMethod === 'string'
-            ? pData.paymentMethod
-            : typeof pData.paymentType === 'string'
-              ? pData.paymentType
-              : null;
-        settledByFineId.set(pData.fineId, { settledAt: settled, method });
-      }
-    }
-    return finesSnap.docs.map((d) => {
-      const data = d.data() as Omit<FineRecord, 'id'>;
-      const settlement = settledByFineId.get(d.id);
-      return {
-        id: d.id,
-        ...data,
-        createdAt: toIsoStringOrNull(data.createdAt),
-        paidAt: toIsoStringOrNull(data.paidAt),
-        settledAt: settlement?.settledAt ?? toIsoStringOrNull(data.settledAt),
-        paymentMethod: settlement?.method ?? data.paymentMethod ?? null,
-      };
-    });
-  } catch {
-    return [];
-  }
 }
 
 export function subscribeDashboardFines(

@@ -55,3 +55,15 @@ test('public webhook rejects a wrong signature without calling Firestore or Midt
     await new Promise((done) => server.close(done));
   }
 });
+
+test('Snap status normalizes IDR and rejects explicitly different currencies', async () => {
+  const orderId = 'FINE-9da389c4-5a8e-4b51-866f-ccfd24b5c1e0';
+  const response = { order_id: orderId, gross_amount: '10000.00', transaction_id: 'fixture', transaction_status: 'settlement' };
+  const gateway = sandboxGateway('synthetic-api-key', async (_url, options) => {
+    assert.equal(options.method ?? 'GET', 'GET');
+    return Response.json(response);
+  });
+  assert.equal((await gateway.status(orderId)).currency, 'IDR');
+  response.currency = 'USD';
+  await assert.rejects(gateway.status(orderId), { code: 'PAYMENT_UNAVAILABLE' });
+});

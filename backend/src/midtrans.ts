@@ -17,6 +17,7 @@ export function isSandboxCheckout(value: unknown): value is string {
 export type Checkout = { snapToken: string; redirectUrl: string };
 export type ProviderStatus = {
   orderId: string; amount: number; transactionId: string; status: string; fraud: unknown;
+  currency: string;
   paymentType: string | null; transactionTime: string | null;
 };
 export interface Gateway {
@@ -76,12 +77,16 @@ export function sandboxGateway(serverKey: string, fetchFn = fetch): Gateway {
       if (!data) return null;
       const amount = amountIdr(data.gross_amount);
       if (data.order_id !== orderId || !amount || (data.currency !== undefined && data.currency !== 'IDR')
-        || typeof data.transaction_id !== 'string' || !data.transaction_id || typeof data.transaction_status !== 'string'
+        || typeof data.transaction_id !== 'string' || !data.transaction_id.trim()
+        || data.transaction_id.trim() !== data.transaction_id || data.transaction_id.length > 128
+        || typeof data.transaction_status !== 'string'
         || (transactionId !== undefined && data.transaction_id !== transactionId)) {
         throw new HttpError('PAYMENT_UNAVAILABLE');
       }
       return {
         orderId, amount, transactionId: data.transaction_id, status: data.transaction_status, fraud: data.fraud_status,
+        // Midtrans Snap's IDR status response can omit the currency field.
+        currency: 'IDR',
         paymentType: typeof data.payment_type === 'string' ? data.payment_type : null,
         transactionTime: typeof data.transaction_time === 'string' ? data.transaction_time : null,
       };

@@ -2,9 +2,10 @@ import {
   collection,
   doc,
   getDocFromServer,
-  getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   updateDoc,
   where,
@@ -14,7 +15,19 @@ import {
 import { getFirebaseDb } from '@/config/firebase';
 import type { ProfilPengguna } from '@/services/authService';
 import type { Laboratory, LaboratoryInput } from '@/types/laboratory';
-import { isCourseId, readLaboratory, readLaboratoryCourse, validateLaboratory } from './laboratories';
+import {
+  DEFAULT_GRACE_PERIOD_MINUTES,
+  DEFAULT_LATE_FINE_AMOUNT,
+  buildCourseId,
+  isCourseId,
+  normalizeCourseSlug,
+  readLaboratory,
+  readLaboratoryCourse,
+  validateCourseInput,
+  validateLaboratory,
+  type CourseInput,
+  type LaboratoryCourse,
+} from './laboratories';
 
 export interface LaboratorySnapshot {
   laboratories: Laboratory[];
@@ -69,77 +82,104 @@ function requireAssistant(actor: ProfilPengguna | null): asserts actor is Profil
   }
 }
 
-export async function syncLaboratoryMetadataToSessions(
-  db: Firestore,
-  laboratoryId: string,
-  metadata: {
-    nama: string;
-    latitude: number;
-    longitude: number;
-    radiusMeters: number;
-    gracePeriodMinutes?: number;
-    lateFineAmount?: number;
-  },
-): Promise<number> {
-  if (
-    typeof getDocs !== 'function' ||
-    typeof query !== 'function' ||
-    typeof where !== 'function' ||
-    typeof writeBatch !== 'function'
-  ) {
-    return 0;
+type SyncStage = 'sessions-query' | 'sessions-commit';
+type SyncError = { stage: SyncStage; code?: string; cause: unknown };
+type SyncResult =
+  | { status: 'SAVED'; laboratoryId: string; updatedSessions: number }
+  | { status: 'SAVED_WITH_SYNC_ERROR'; laboratoryId: string; updatedSessions: number; error: SyncError };
+
+export type LaboratorySaveResult = SyncResult | { status: 'FAILED'; cause: unknown };
+
+function syncFailure(laboratoryId: string, updatedSessions: number, stage: SyncStage, cause: unknown): SyncResult {
+  const code = (cause as { code?: unknown } | null)?.code;
+  return {
+    status: 'SAVED_WITH_SYNC_ERROR', laboratoryId, updatedSessions,
+    error: { stage, code: typeof code === 'string' ? code : undefined, cause },
+  };
+}
+
+async function syncLaboratoryMetadataToSessions(
+  db: Firestore, laboratoryId: string, policyFields?: Pick<LaboratoryInput, 'gracePeriodMinutes' | 'lateFineAmount'>,
+): Promise<SyncResult> {
+  const labRef = doc(db, 'laboratories', laboratoryId);
+  let candidates;
+  try {
+    const snapshot = await getDocsFromServer(query(collection(db, 'sessions'), where('labId', '==', laboratoryId)));
+    candidates = snapshot.docs.filter((item) => {
+      const data = item.data();
+      return data.archived !== true && data.closedAt == null;
+    });
+  } catch (cause) {
+    return syncFailure(laboratoryId, 0, 'sessions-query', cause);
   }
 
-  const sessionsSnap = await getDocs(
-    query(collection(db, 'sessions'), where('labId', '==', laboratoryId)),
-  );
-  const activeDocs = sessionsSnap.docs.filter((item) => {
-    const data = item.data();
-    return data.archived !== true && data.closedAt == null;
-  });
-
-  if (activeDocs.length === 0) return 0;
-
-  // Setiap update sesi kini membaca scope kelas. Jaga batas akses dokumen pada batch.
-  const CHUNK_SIZE = 15;
-  let updatedCount = 0;
-  for (let i = 0; i < activeDocs.length; i += CHUNK_SIZE) {
-    const chunk = activeDocs.slice(i, i + CHUNK_SIZE);
-    const batch = writeBatch(db);
-    for (const sessionDoc of chunk) {
-      const data = sessionDoc.data();
-      const patch: Record<string, unknown> = {
-        labNama: metadata.nama,
-        ruang: metadata.nama,
-        labCoordinates: {
-          latitude: metadata.latitude,
-          longitude: metadata.longitude,
-        },
-        radiusMeters: metadata.radiusMeters,
-        updatedAt: serverTimestamp(),
-      };
-      if (data.openedAt == null) {
-        if (metadata.gracePeriodMinutes !== undefined) {
-          patch.gracePeriodMinutes = metadata.gracePeriodMinutes;
+  // Each write can evaluate distinct class and schedule references, plus the lab and caller.
+  const chunkSize = 8;
+  let updatedSessions = 0;
+  for (let start = 0; start < candidates.length; start += chunkSize) {
+    const chunk = candidates.slice(start, start + chunkSize);
+    try {
+      updatedSessions += await runTransaction(db, async (tx) => {
+        const [master, ...currentSessions] = await Promise.all([
+          tx.get(labRef),
+          ...chunk.map((session) => tx.get(session.ref)),
+        ]);
+        const metadata = readLaboratory(master.id, master.data());
+        if (!metadata) throw new Error('Metadata laboratorium tidak tersedia atau tidak valid.');
+        let changed = 0;
+        for (const session of currentSessions) {
+          const data = session.data();
+          if (!data || data.labId !== laboratoryId || data.archived === true || data.closedAt != null) continue;
+          const patch: Record<string, unknown> = {
+            labNama: metadata.nama,
+            ruang: metadata.nama,
+            radiusMeters: metadata.radiusMeters,
+          };
+          if (data.openedAt == null) {
+            if (metadata.gracePeriodMinutes !== undefined && (!policyFields || policyFields.gracePeriodMinutes !== undefined)) {
+              patch.gracePeriodMinutes = metadata.gracePeriodMinutes;
+            }
+            if (metadata.lateFineAmount !== undefined && (!policyFields || policyFields.lateFineAmount !== undefined)) {
+              patch.lateFineAmount = metadata.lateFineAmount;
+            }
+          }
+          const { latitude, longitude } = metadata;
+          if (Object.entries(patch).every(([key, value]) => data[key] === value)
+            && data.labCoordinates?.latitude === latitude && data.labCoordinates?.longitude === longitude) continue;
+          tx.update(session.ref, { ...patch, labCoordinates: { latitude, longitude }, updatedAt: serverTimestamp() });
+          changed += 1;
         }
-        if (metadata.lateFineAmount !== undefined) {
-          patch.lateFineAmount = metadata.lateFineAmount;
-        }
-      }
-      batch.update(doc(db, 'sessions', sessionDoc.id), patch);
-      updatedCount += 1;
+        return changed;
+      });
+    } catch (cause) {
+      return syncFailure(laboratoryId, updatedSessions, 'sessions-commit', cause);
     }
-    await batch.commit();
   }
+  return { status: 'SAVED', laboratoryId, updatedSessions };
+}
 
-  return updatedCount;
+export async function retryLaboratorySynchronization(
+  actor: ProfilPengguna | null, laboratoryId: string,
+): Promise<SyncResult> {
+  requireAssistant(actor);
+  return syncLaboratoryMetadataToSessions(getFirebaseDb(), laboratoryId);
 }
 
 export async function saveLaboratory(
   actor: ProfilPengguna | null,
   input: LaboratoryInput,
   laboratoryId?: string,
-) {
+): Promise<LaboratorySaveResult> {
+  try {
+    return await writeLaboratory(actor, input, laboratoryId);
+  } catch (cause) {
+    return { status: 'FAILED', cause };
+  }
+}
+
+async function writeLaboratory(
+  actor: ProfilPengguna | null, input: LaboratoryInput, laboratoryId?: string,
+): Promise<SyncResult> {
   requireAssistant(actor);
   const error = validateLaboratory(input);
   if (error) throw new Error(error);
@@ -164,15 +204,7 @@ export async function saveLaboratory(
   const labs = collection(db, 'laboratories');
   if (laboratoryId) {
     await updateDoc(doc(labs, laboratoryId), fields);
-    await syncLaboratoryMetadataToSessions(db, laboratoryId, {
-      nama: trimmedNama,
-      latitude,
-      longitude,
-      radiusMeters,
-      gracePeriodMinutes: input.gracePeriodMinutes,
-      lateFineAmount: input.lateFineAmount,
-    });
-    return;
+    return syncLaboratoryMetadataToSessions(db, laboratoryId, input);
   }
   const courseId = input.courseId;
   if (!courseId || !isCourseId(courseId)) {
@@ -196,6 +228,90 @@ export async function saveLaboratory(
     ...audit,
   });
   await batch.commit();
+  return { status: 'SAVED', laboratoryId: reference.id, updatedSessions: 0 };
+}
+
+export async function saveCourseToFirestore(
+  actor: ProfilPengguna | null,
+  input: CourseInput,
+): Promise<LaboratoryCourse> {
+  if (!actor?.uid || actor.role !== 'aslab') {
+    throw new Error('Hanya aslab yang dapat mengelola mata kuliah.');
+  }
+  const error = validateCourseInput(input);
+  if (error) throw new Error(error);
+
+  const kode = input.kode.trim();
+  const nama = input.nama.trim();
+  const aktif = input.aktif ?? true;
+  const db = getFirebaseDb();
+  const coursesRef = collection(db, 'courses');
+  const existingSnapshot = await getDocsFromServer(coursesRef);
+  const existingCourses = existingSnapshot.docs.flatMap((item) => {
+    const parsed = readLaboratoryCourse(item.id, item.data());
+    return parsed ? [parsed] : [];
+  });
+
+  const explicitId = input.id?.trim();
+  if (explicitId) {
+    const targetDoc = existingSnapshot.docs.find((item) => item.id === explicitId);
+    if (!targetDoc) {
+      throw new Error('Mata kuliah tidak ditemukan di Firestore.');
+    }
+    const duplicateKode = existingCourses.find(
+      (c) => c.id !== explicitId && c.kode.trim().toLowerCase() === kode.toLowerCase(),
+    );
+    if (duplicateKode) {
+      throw new Error(`Kode mata kuliah "${kode}" sudah digunakan oleh ${duplicateKode.nama}.`);
+    }
+    await updateDoc(doc(coursesRef, explicitId), {
+      kode,
+      nama,
+      aktif,
+      updatedBy: actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    return { id: explicitId, kode, nama, aktif };
+  }
+
+  const duplicateKode = existingCourses.find(
+    (c) => c.kode.trim().toLowerCase() === kode.toLowerCase(),
+  );
+  if (duplicateKode) {
+    throw new Error(`Kode mata kuliah "${kode}" sudah terdaftar.`);
+  }
+
+  const baseId = buildCourseId(nama, kode);
+  const existingIds = new Set(existingSnapshot.docs.map((item) => item.id));
+  const kodeSlug = normalizeCourseSlug(kode);
+  const courseId = existingIds.has(baseId) && kodeSlug
+    ? `${baseId}-${kodeSlug}`
+    : baseId;
+
+  if (!isCourseId(courseId) || existingIds.has(courseId)) {
+    throw new Error('ID mata kuliah sudah terdaftar.');
+  }
+
+  const courseRef = doc(coursesRef, courseId);
+  await runTransaction(db, async (transaction) => {
+    if ((await transaction.get(courseRef)).exists()) {
+      throw new Error('ID mata kuliah sudah terdaftar.');
+    }
+    transaction.set(courseRef, {
+      id: courseId,
+      kode,
+      nama,
+      aktif,
+      aslabUids: [],
+      defaultGracePeriodMinutes: input.defaultGracePeriodMinutes ?? DEFAULT_GRACE_PERIOD_MINUTES,
+      defaultLateFineAmount: input.defaultLateFineAmount ?? DEFAULT_LATE_FINE_AMOUNT,
+      createdBy: actor.uid,
+      updatedBy: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+  return { id: courseId, kode, nama, aktif };
 }
 
 export async function archiveLaboratory(actor: ProfilPengguna | null, laboratoryId: string) {

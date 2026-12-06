@@ -149,8 +149,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const keluar = useCallback(async () => {
     setError(null);
     // Cabut token perangkat sebelum sesi Firebase Auth berakhir agar aturan Firestore mengizinkan hapus.
-    await unregisterUserDeviceForNotifications(pengguna?.uid).catch(() => {});
-    await keluarDariAplikasi();
+    await unregisterUserDeviceForNotifications(pengguna?.uid, keluarDariAplikasi);
     authSeqRef.current += 1;
     unsubProfilRef.current?.();
     unsubProfilRef.current = null;

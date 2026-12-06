@@ -38,10 +38,12 @@ import { SectionHeader } from '@/components/ui/SectionHeader';
 import { SessionCard } from '@/components/domain/SessionCard';
 import { NotificationBell } from '@/features/notifications/NotificationBell';
 import { PracticumCrudSection } from '@/features/practicum/PracticumCrudSection';
+import { useLaboratoryData } from '@/features/maps/useMapsData';
+import { resolveScheduleRoom } from '@/services/maps/laboratories';
 
 export function JadwalScreen() {
   const router = useRouter();
-  const { state, loading, error } = useApp();
+  const { state, loading, error, isRemote } = useApp();
   const user = state.currentUser;
   const isAsisten = isStaffUser(user);
 
@@ -85,6 +87,10 @@ export function JadwalScreen() {
   };
 
   const jadwalList = selectJadwalUntukPengguna(state);
+  const scheduleLabIds = [...new Set(jadwalList.flatMap((item) => !item.archived && item.labId ? [item.labId] : []))].sort();
+  const { snapshot: scheduleLabs } = useLaboratoryData(
+    isRemote && Boolean(user) && scheduleLabIds.length > 0, scheduleLabIds, user?.id,
+  );
   const sesiList = selectSesiUntukPengguna(state);
 
   const filterOptions = useMemo(() => {
@@ -307,7 +313,7 @@ export function JadwalScreen() {
                   </Text>
                   <Text style={styles.scheduleMeta}>
                     {j.hari}, {formatJam(j.jamMulai)}–{formatJam(j.jamSelesai)}{' '}
-                    WIB · {j.ruang} · {j.topik}
+                    WIB · {resolveScheduleRoom(j, scheduleLabs?.laboratories ?? [])} · {j.topik}
                   </Text>
                 </AppCard>
               );

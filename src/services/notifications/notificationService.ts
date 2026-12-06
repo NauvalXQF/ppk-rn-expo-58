@@ -4,6 +4,7 @@ import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import { AndroidImportance } from 'expo-notifications';
 import { Linking, Platform } from 'react-native';
+import { getFirebaseAuth, isFirebaseConfigured } from '@/config/firebase';
 
 import {
   ANDROID_NOTIFICATION_CHANNEL_ID,
@@ -42,6 +43,14 @@ export interface DeviceTokenAcquisitionResult {
 let handlerConfigured = false;
 let channelConfigured = false;
 let activeRegisteredToken: StoredTokenEntry | null = null;
+const presentedForegroundEvents = new Set<string>();
+let registrationQueue = Promise.resolve();
+
+function serializeDeviceRegistration<T>(run: () => Promise<T>): Promise<T> {
+  const result = registrationQueue.then(run);
+  registrationQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
 
 function resolvePlatform(): DevicePlatform {
   if (Platform.OS === 'ios') return 'ios';
@@ -113,12 +122,21 @@ export function configureNotificationHandler(): void {
   if (handlerConfigured || Platform.OS === 'web') return;
   try {
     Notifications.setNotificationHandler({
-      handleNotification: async () => ({
-        shouldShowBanner: true,
-        shouldShowList: true,
-        shouldPlaySound: true,
-        shouldSetBadge: true,
-      }),
+      handleNotification: async ({ request }) => {
+        const { recipientUid, notificationId } = request.content.data ?? {};
+        const uid = isFirebaseConfigured ? getFirebaseAuth().currentUser?.uid : undefined;
+        const key = typeof notificationId === 'string' ? JSON.stringify([uid, notificationId]) : null;
+        const show = typeof recipientUid === 'string' ? recipientUid === uid : true;
+        const visible = show && !(key && presentedForegroundEvents.has(key));
+        if (visible && key) {
+          presentedForegroundEvents.add(key);
+          if (presentedForegroundEvents.size > 256) {
+            const oldest = presentedForegroundEvents.values().next().value;
+            if (oldest) presentedForegroundEvents.delete(oldest);
+          }
+        }
+        return { shouldShowBanner: visible, shouldShowList: visible, shouldPlaySound: visible, shouldSetBadge: visible };
+      },
     });
     handlerConfigured = true;
   } catch {
@@ -294,27 +312,28 @@ export async function registerUserDeviceForNotifications(
   }
 
   try {
-    // Jika sebelumnya perangkat terdaftar pada akun berbeda, bersihkan terlebih dahulu
-    const previous = await loadPersistedRegisteredToken();
-    if (previous && previous.uid !== cleanUid && previous.token === acquired.token) {
-      await unregisterDeviceToken(previous.uid, previous.token).catch(() => {});
-    }
-
-    await registerDeviceToken({
-      uid: cleanUid,
-      token: acquired.token,
-      platform: acquired.platform,
-      deviceName: acquired.deviceName,
+    const token = acquired.token;
+    await serializeDeviceRegistration(async () => {
+      if (getFirebaseAuth().currentUser?.uid !== cleanUid) throw new Error('Sesi pengguna sudah berubah.');
+      const previous = await loadPersistedRegisteredToken();
+      if (previous && previous.uid !== cleanUid) {
+        throw new Error('Registrasi perangkat akun sebelumnya belum dicabut.');
+      }
+      if (previous && previous.token !== token) await unregisterDeviceToken(cleanUid, previous.token);
+      // Remember the token before the write so a lost acknowledgement can still be cleaned up.
+      await persistRegisteredToken({ uid: cleanUid, token });
+      await registerDeviceToken({
+        uid: cleanUid,
+        token,
+        platform: acquired.platform,
+        deviceName: acquired.deviceName,
+      });
     });
-    await persistRegisteredToken({ uid: cleanUid, token: acquired.token });
-  } catch (err) {
-    const detail =
-      err instanceof Error
-        ? err.message
-        : 'Gagal menyimpan token perangkat ke Firestore.';
+  } catch {
     return {
       ...acquired,
-      reason: detail,
+      token: null,
+      reason: 'Registrasi push belum terkonfirmasi. Periksa koneksi dan sesi perangkat.',
     };
   }
 
@@ -326,19 +345,21 @@ export async function registerUserDeviceForNotifications(
  * sebelum sesi Firebase Auth dicabut saat logout (SRS-07 AC-3).
  */
 export async function unregisterUserDeviceForNotifications(
-  uid?: string | null,
+  uid: string | undefined,
+  endSession: () => Promise<void>,
 ): Promise<void> {
-  try {
+  await serializeDeviceRegistration(async () => {
     const stored = await loadPersistedRegisteredToken();
-    const targetUid = uid?.trim() || stored?.uid || '';
-    const targetToken = stored?.token || '';
-
-    if (targetUid && targetToken) {
-      await unregisterDeviceToken(targetUid, targetToken).catch(() => {});
+    if (stored && stored.uid === uid && getFirebaseAuth().currentUser?.uid === uid) {
+      try {
+        await unregisterDeviceToken(stored.uid, stored.token);
+      } catch {
+        throw new Error('Registrasi push belum dapat dicabut. Coba keluar lagi setelah koneksi pulih.');
+      }
+      await persistRegisteredToken(null);
     }
-  } finally {
-    await persistRegisteredToken(null);
-  }
+    await endSession();
+  });
 }
 
 /**

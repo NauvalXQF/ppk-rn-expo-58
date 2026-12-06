@@ -127,7 +127,7 @@ test('JSON parsing rejects malformed and oversized bodies without returning thei
 });
 
 test('rejects missing or malformed Bearer headers and unverified tokens', async () => {
-  for (const header of [undefined, 'Basic token', 'Bearer', 'Bearer opaque', 'Bearer header.rejected.invalid']) {
+  for (const header of [undefined, 'Basic token', 'Bearer', 'Bearer opaque', 'Bearer header.student.', 'Bearer header.rejected.invalid']) {
     const response = await identityRequest(header);
     assert.equal(response.headers.get('www-authenticate'), 'Bearer');
     await checkError(response, 401, 'UNAUTHENTICATED');

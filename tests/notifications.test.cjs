@@ -41,6 +41,61 @@ const dispatcherModule = loadSource(
   'services/notifications/notificationDispatcher',
 );
 
+test('failed deregistration preserves ownership and account switch cannot register the same installation', async () => {
+  const auth = { currentUser: { uid: 'first' } };
+  const active = new Map();
+  const cache = new Map();
+  let failDelete = false;
+  let handler;
+  const granted = async () => ({ status: 'granted' });
+  const service = loadSource('services/notifications/notificationService', {
+    '@react-native-async-storage/async-storage': {
+      getItem: async (key) => cache.get(key) ?? null,
+      setItem: async (key, value) => cache.set(key, value),
+      removeItem: async (key) => cache.delete(key),
+    },
+    'expo-constants': {},
+    'expo-device': { isDevice: true },
+    'expo-notifications': {
+      setNotificationHandler: ({ handleNotification }) => { handler = handleNotification; },
+      getPermissionsAsync: granted,
+      getExpoPushTokenAsync: async () => ({ data: 'ExpoPushToken[fixture]' }),
+    },
+    'react-native': { Platform: { OS: 'ios' } },
+    '@/config/firebase': { getFirebaseAuth: () => auth, isFirebaseConfigured: true },
+    '@/services/notifications/notificationDispatcher': {},
+    '@/services/notifications/tokenRegistryService': {
+      registerDeviceToken: async ({ uid, token }) => active.set(uid, token),
+      unregisterDeviceToken: async (uid) => {
+        if (failDelete) throw new Error('network unavailable');
+        active.delete(uid);
+      },
+    },
+  });
+  const registration = (uid) => service.registerUserDeviceForNotifications(uid);
+  const endSession = async () => { auth.currentUser = null; };
+  service.configureNotificationHandler();
+  const render = (recipientUid, notificationId) => handler({ request: { content: { data: { recipientUid, notificationId } } } });
+  assert.equal((await render('first', 'same-event')).shouldShowBanner, true);
+  assert.equal((await render('first', 'same-event')).shouldShowBanner, false);
+  assert.equal((await render('second', 'other-event')).shouldShowBanner, false);
+  assert.ok((await registration('first')).token);
+  failDelete = true;
+  await assert.rejects(service.unregisterUserDeviceForNotifications('first', endSession), /belum dapat dicabut/);
+  assert.equal(auth.currentUser.uid, 'first');
+  auth.currentUser = { uid: 'second' };
+  assert.equal((await registration('second')).token, null);
+  assert.deepEqual([...active.keys()], ['first']);
+
+  auth.currentUser = { uid: 'first' };
+  failDelete = false;
+  await Promise.all([service.unregisterUserDeviceForNotifications('first', endSession), registration('first')]);
+  assert.equal(active.size, 0);
+  auth.currentUser = { uid: 'second' };
+  assert.ok((await registration('second')).token);
+  assert.deepEqual([...active.keys()], ['second']);
+});
+
 test('dispatcher routes only recognized payment events to the correct Denda tab', () => {
   for (const [type, tab] of [['fine_created', 'aktif'], ['payment_success', 'riwayat'], ['payment_failed', 'riwayat']]) {
     assert.equal(dispatcherModule.resolveNotificationRoute({ type, screen: 'presensi', tab: 'attacker' }), '/denda?tab=' + tab);

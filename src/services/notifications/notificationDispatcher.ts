@@ -376,6 +376,8 @@ function mapNotificationDoc(
 
   const status: NotificationDeliveryStatus =
     data.status === 'delivered' || data.status === 'failed' || data.status === 'sent'
+      || data.status === 'queued' || data.status === 'submitted' || data.status === 'accepted'
+      || data.status === 'provider_accepted' || data.status === 'unverified'
       ? data.status
       : 'sent';
 

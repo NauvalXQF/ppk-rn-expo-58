@@ -4,6 +4,7 @@ const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 const { test } = require('node:test');
 const { setImmediate: flushAsyncWork } = require('node:timers/promises');
+const { randomUUID } = require('node:crypto');
 const { runInThisContext } = require('node:vm');
 const ts = require('typescript');
 
@@ -35,6 +36,347 @@ const lab = {
   id: 'lab-a', nama: 'Lab A', kode: 'A', gedung: 'Gedung A',
   latitude: -7.052, longitude: 110.44, radiusMeters: 30, kapasitas: 24, aktif: true,
 };
+
+test('regular schedule room follows the active master by ID and preserves legacy and archive snapshots', () => {
+  const schedule = { labId: lab.id, ruang: 'Nama ketika jadwal dibuat' };
+  const master = [{ ...lab, nama: 'Nama baru A' }, { ...lab, id: 'lab-b', nama: 'Nama lab lain' }];
+  assert.equal(laboratories.resolveScheduleRoom(schedule, master), 'Nama baru A');
+  assert.equal(laboratories.resolveScheduleRoom(schedule, [{ ...master[0], nama: 'Nama terbaru' }]), 'Nama terbaru');
+  assert.equal(laboratories.resolveScheduleRoom({ ...schedule, archived: true }, master), schedule.ruang);
+  assert.equal(laboratories.resolveScheduleRoom({ ruang: schedule.ruang }, master), schedule.ruang);
+  assert.equal(laboratories.resolveScheduleRoom(schedule, [master[1]]), schedule.ruang);
+  assert.equal(laboratories.resolveScheduleRoom(schedule, [{ ...master[0], aktif: false }]), schedule.ruang);
+  assert.equal(schedule.ruang, 'Nama ketika jadwal dibuat');
+});
+
+test('schedule and session forms discard previous and late validation errors across navigation', () => {
+  const version = { current: 0 };
+  let message = null;
+  const { usePracticumFormError } = loadMapsSource('features/practicum/usePracticumFormError', {
+    react: { useRef: () => version, useState: () => [message, (next) => { message = next; }] },
+  });
+  const scheduleForm = usePracticumFormError();
+  const scheduleSave = scheduleForm.reset();
+  scheduleForm.report(scheduleSave, new Error('Jadwal bentrok'));
+  assert.equal(usePracticumFormError().message, 'Jadwal bentrok');
+  scheduleForm.reset();
+  const sessionForm = usePracticumFormError();
+  assert.equal(sessionForm.message, null);
+  const sessionSave = sessionForm.reset();
+  scheduleForm.report(scheduleSave, new Error('Respons jadwal terlambat'));
+  assert.equal(usePracticumFormError().message, null);
+  sessionForm.report(sessionSave, new Error('Waktu sesi salah'));
+  assert.equal(usePracticumFormError().message, 'Waktu sesi salah');
+  sessionForm.reset();
+  assert.equal(usePracticumFormError().message, null);
+  assert.equal(sessionForm.isCurrent(sessionSave), false);
+});
+
+const rulesPort = Number(process.env.PPK_RULES_EMULATOR_PORT);
+test('laboratory master and session synchronization preserve Rules and report commit boundaries', {
+  skip: !rulesPort && 'Set PPK_RULES_EMULATOR_PORT to the local Rules emulator',
+}, async (t) => {
+  const firestore = require('firebase/firestore');
+  const { initializeApp, deleteApp } = require('firebase/app');
+  const { doc, setDoc, updateDoc, getDocFromServer } = firestore;
+  const prefix = randomUUID();
+  const fixtures = [];
+  const clients = [];
+  t.after(async () => {
+    try {
+      if (fixtures.length) {
+        const batch = firestore.writeBatch(clients[0].db);
+        fixtures.forEach((ref) => batch.delete(ref));
+        await batch.commit();
+      }
+    } finally {
+      await Promise.all(clients.map(async ({ app, db }) => {
+        await firestore.terminate(db);
+        await deleteApp(app);
+      }));
+    }
+  });
+  function client(mockUserToken) {
+    const app = initializeApp({ projectId: 'demo-ppk-rules' }, randomUUID());
+    const db = firestore.getFirestore(app);
+    firestore.connectFirestoreEmulator(db, '127.0.0.1', rulesPort, { mockUserToken });
+    clients.push({ app, db });
+    return db;
+  }
+  const actor = { uid: prefix, role: 'aslab' };
+  const admin = client('owner');
+  const db = client({ sub: actor.uid });
+  const student = client({ sub: prefix + '-student' });
+  const service = (database, overrides = {}) => loadMapsSource('services/maps/laboratoryService', {
+    'firebase/firestore': { ...firestore, ...overrides },
+    '@/config/firebase': { getFirebaseDb: () => database },
+    './laboratories': laboratories,
+  });
+  const courseId = prefix + '-course';
+  const labId = prefix + '-lab';
+  const master = doc(admin, 'laboratories', labId);
+  const read = async (ref) => (await getDocFromServer(ref)).data();
+  async function seed(ref, data) {
+    fixtures.push(ref);
+    await setDoc(ref, data);
+  }
+  await seed(doc(admin, 'users', actor.uid), { role: 'aslab' });
+  await seed(doc(admin, 'users', prefix + '-student'), { role: 'praktikan' });
+  await seed(doc(admin, 'courses', courseId), { nama: 'Kursus', kode: 'T', aktif: true });
+
+  await t.test('concurrent course creation cannot overwrite a course selected from the same catalog', async () => {
+    const nama = 'Concurrent course ' + prefix;
+    const inputs = [{ nama, kode: 'A-' + prefix }, { nama, kode: 'B-' + prefix }];
+    const id = laboratories.buildCourseId(nama, inputs[0].kode);
+    fixtures.push(doc(admin, 'courses', id));
+    let releaseCatalog;
+    const bothRead = new Promise((resolve) => { releaseCatalog = resolve; });
+    let catalogReads = 0;
+    const overrides = {
+      async getDocsFromServer(ref) {
+        const snapshot = await firestore.getDocsFromServer(ref);
+        if (++catalogReads === 2) releaseCatalog();
+        await bothRead;
+        return snapshot;
+      },
+    };
+    const results = await Promise.allSettled([
+      service(db, overrides).saveCourseToFirestore(actor, inputs[0]),
+      service(client({ sub: actor.uid }), overrides).saveCourseToFirestore(actor, inputs[1]),
+    ]);
+    const winner = results.find((result) => result.status === 'fulfilled');
+    const loser = results.find((result) => result.status === 'rejected');
+    assert.equal(winner?.value.id, id);
+    assert.match(loser?.reason.message ?? '', /ID mata kuliah sudah terdaftar/);
+    assert.equal((await read(doc(admin, 'courses', id))).kode, winner.value.kode);
+  });
+
+  await t.test('class creation requires an active course while existing classes can be archived', async () => {
+    const inactive = prefix + '-inactive';
+    const missing = prefix + '-missing';
+    await seed(doc(admin, 'courses', inactive), { nama: 'Kursus nonaktif', kode: 'I', aktif: false });
+    const activeClass = doc(db, 'classes', prefix + '-active-class');
+    const inactiveClass = doc(db, 'classes', prefix + '-inactive-class');
+    const data = (praktikumId) => ({ nama: 'Kelas', praktikumId });
+    fixtures.push(doc(admin, 'classes', activeClass.id));
+    await setDoc(activeClass, data(courseId));
+    await assert.rejects(setDoc(inactiveClass, data(inactive)), { code: 'permission-denied' });
+    await assert.rejects(setDoc(inactiveClass, data(missing)), { code: 'permission-denied' });
+    await seed(doc(admin, 'classes', inactiveClass.id), data(inactive));
+    assert.equal((await read(inactiveClass)).praktikumId, inactive);
+    await updateDoc(inactiveClass, { archived: true });
+    assert.equal((await read(inactiveClass)).archived, true);
+  });
+  await seed(master, { ...lab, id: labId, courseId });
+  const input = { ...lab, nama: 'Lab baru', radiusMeters: 42 };
+  const { saveLaboratory } = service(db);
+  assert.deepEqual(await saveLaboratory(actor, input, labId), { status: 'SAVED', laboratoryId: labId, updatedSessions: 0 });
+  assert.equal((await read(master)).radiusMeters, 42);
+  const sessions = [];
+  for (let i = 0; i < 17; i++) {
+    const id = prefix + '-' + String(i).padStart(2, '0');
+    const classId = id + '-class';
+    const scheduleId = id + '-schedule';
+    const ref = doc(admin, 'sessions', id);
+    await seed(doc(admin, 'classes', classId), { nama: 'Kelas', praktikumId: courseId, aktif: true });
+    await seed(doc(admin, 'schedules', scheduleId), { classId, labId, praktikumId: courseId });
+    await seed(ref, { classId, scheduleId, labId, courseId, status: 'closed', openedAt: null, closedAt: null, topik: 'Topik', ruang: 'Awal' });
+    sessions.push(ref);
+    if (i === 0) {
+      const single = await saveLaboratory(actor, input, labId);
+      assert.equal(single.status, 'SAVED');
+      assert.equal(single.updatedSessions, 1);
+      await updateDoc(doc(admin, 'schedules', scheduleId), { labId: 'different-lab' });
+      const blocked = await saveLaboratory(actor, { ...input, radiusMeters: 41 }, labId);
+      assert.equal(blocked.status, 'SAVED_WITH_SYNC_ERROR');
+      assert.equal(blocked.error.code, 'permission-denied');
+      assert.equal(blocked.updatedSessions, 0);
+      assert.equal((await read(master)).radiusMeters, 41);
+      assert.equal((await read(ref)).radiusMeters, 42);
+      await updateDoc(doc(admin, 'schedules', scheduleId), { labId });
+    }
+  }
+  // Exercise the maximum-sized baseline batch with distinct class and schedule references.
+  const first = await saveLaboratory(actor, { ...input, radiusMeters: 43 }, labId);
+  assert.equal(first.status, 'SAVED');
+  assert.equal((await read(sessions[16])).radiusMeters, 43);
+  await updateDoc(doc(admin, 'schedules', (await read(sessions[16])).scheduleId), { labId: 'different-lab' });
+  const partial = await saveLaboratory(actor, { ...input, radiusMeters: 44 }, labId);
+  assert.equal(partial.status, 'SAVED_WITH_SYNC_ERROR');
+  assert.equal(partial.error.code, 'permission-denied');
+  assert.equal(partial.error.stage, 'sessions-commit');
+  assert.ok(partial.updatedSessions > 0);
+  assert.equal((await read(master)).radiusMeters, 44);
+  assert.equal((await read(sessions[0])).radiusMeters, 44);
+  assert.equal((await read(sessions[16])).radiusMeters, 43);
+  const denied = await service(student).saveLaboratory(actor, { ...input, radiusMeters: 45 }, labId);
+  assert.equal(denied.status, 'FAILED');
+  assert.equal(denied.cause.code, 'permission-denied');
+  assert.equal((await read(master)).radiusMeters, 44);
+  const queryError = Object.assign(new Error('offline'), { code: 'unavailable' });
+  const queryFailure = await service(db, { getDocsFromServer: async () => { throw queryError; } })
+    .saveLaboratory(actor, { ...input, radiusMeters: 45 }, labId);
+  assert.deepEqual(queryFailure, {
+    status: 'SAVED_WITH_SYNC_ERROR', laboratoryId: labId, updatedSessions: 0,
+    error: { stage: 'sessions-query', code: 'unavailable', cause: queryError },
+  });
+  assert.equal((await read(master)).radiusMeters, 45);
+  assert.equal((await read(sessions[16])).radiusMeters, 43);
+  const retry = service(db).retryLaboratorySynchronization;
+  await updateDoc(doc(admin, 'schedules', (await read(sessions[16])).scheduleId), { labId });
+  await updateDoc(master, { radiusMeters: 46 });
+  await updateDoc(sessions[0], { archived: true });
+  await updateDoc(sessions[1], { closedAt: new Date() });
+  await updateDoc(sessions[2], { openedAt: new Date(), gracePeriodMinutes: 5 });
+  await updateDoc(master, { gracePeriodMinutes: 10 });
+  assert.equal((await retry(actor, labId)).status, 'SAVED');
+  assert.equal((await read(sessions[0])).radiusMeters, 44);
+  assert.equal((await read(sessions[1])).radiusMeters, 44);
+  assert.equal((await read(sessions[2])).gracePeriodMinutes, 5);
+  assert.equal((await read(sessions[16])).radiusMeters, 46);
+  assert.equal((await read(sessions[16])).gracePeriodMinutes, 10);
+  assert.equal((await retry(actor, labId)).updatedSessions, 0);
+});
+
+test('Asprak dialog keeps assignment commits distinct from reload failures and blocks duplicate submits', async () => {
+  const state = [];
+  const effects = new Map();
+  const freshEffects = [];
+  let cursor = 0;
+  let reloadFails = false;
+  let mutationFails = false;
+  let assigned = false;
+  let assignments = 0;
+  let revokes = 0;
+  let provisions = 0;
+  let confirmMutation;
+  const messages = [];
+  const asprak = { id: 'class-asprak', uid: 'asprak', nama: 'Asprak', email: 'asprak@example.test', nip: '123' };
+  const { ManageAsprakModal } = loadMapsSource('features/aslab/ManageAsprakModal.tsx', {
+    react: {
+      useState(initial) {
+        const i = cursor++;
+        if (!(i in state)) state[i] = initial;
+        return [state[i], (value) => { state[i] = typeof value === 'function' ? value(state[i]) : value; }];
+      },
+      useRef: (current) => state[cursor++] ??= { current },
+      useMemo: (factory) => factory(),
+      useCallback: (fn, deps) => {
+        const i = cursor++;
+        const old = state[i];
+        if (!old || deps.some((dep, index) => dep !== old.deps[index])) state[i] = { fn, deps };
+        return state[i].fn;
+      },
+      useEffect(effect, deps) {
+        const i = cursor++;
+        const old = effects.get(i);
+        if (old && deps.every((dep, index) => dep === old.deps[index])) return;
+        freshEffects.push(() => {
+          old?.cleanup?.();
+          effects.set(i, { deps, cleanup: effect() });
+        });
+      },
+    },
+    'react-native': { StyleSheet: { create: (styles) => styles }, View: 'view', Text: 'text', Modal: 'modal',
+      Pressable: 'pressable', TouchableOpacity: 'touchable', ActivityIndicator: 'spinner', ScrollView: 'scroll' },
+    '@/components/ui/AppButton': { AppButton: 'button' },
+    '@/components/ui/AppIcon': { AppIcon: 'icon' },
+    '@/components/ui/FilterChip': { FilterChip: 'chip' },
+    '@/components/ui/FormField': { FormField: 'field' },
+    '@/components/ui/InfoBanner': { InfoBanner: 'banner' },
+    '@/constants/theme': { Colors: {}, FontFamily: {}, FontSize: {}, Radius: {}, Spacing: {} },
+    '@/services/aslab/labAssignmentService': {
+      provisionSingleAsprak: async () => {
+        provisions++;
+        return { account: asprak, created: true, activationEmailFailed: false };
+      },
+      fetchActiveClasses: async () => [{ id: 'class', nama: 'Kelas', courseId: 'course' }],
+      fetchAvailableAspraks: async (serverOnly) => {
+        assert.equal(serverOnly, true);
+        return [asprak];
+      },
+      fetchClassAspraks: async (_classId, serverOnly) => {
+        assert.equal(serverOnly, true);
+        if (reloadFails) throw Object.assign(new Error('permission-denied'), { code: 'permission-denied' });
+        return assigned ? [asprak] : [];
+      },
+      assignSingleAsprakToClass: async () => {
+        assignments++;
+        if (mutationFails) throw new Error('Scope ditolak');
+        await new Promise((resolve) => { confirmMutation = resolve; });
+        assigned = true;
+      },
+      unassignAsprakFromClass: async () => { revokes++; assigned = false; },
+    },
+  });
+  const props = { visible: true, courseId: 'course', actor: { role: 'aslab' }, onSuccess: (message) => messages.push(message) };
+  function render() {
+    cursor = 0;
+    const root = ManageAsprakModal(props);
+    const elements = jsxElements(root.type(root.props));
+    freshEffects.splice(0).forEach((run) => run());
+    return elements;
+  }
+  const button = (label) => render().find((node) => node.type === 'button' && node.props.label === label);
+  const banner = (tone) => render().find((node) => node.type === 'banner' && node.props.tone === tone);
+  render();
+  await flushAsyncWork();
+  render();
+  await flushAsyncWork();
+
+  mutationFails = true;
+  await button('Tugaskan').props.onPress();
+  assert.match(banner('danger').props.message, /Scope ditolak/);
+  assert.equal(assigned, false);
+  assert.deepEqual(messages, []);
+
+  mutationFails = false;
+  reloadFails = true;
+  const submit = button('Tugaskan').props.onPress;
+  const pending = submit();
+  await submit();
+  assert.equal(assignments, 2);
+  confirmMutation();
+  await pending;
+  assert.equal(assigned, true);
+  assert.match(banner('warning').props.message, /berhasil ditugaskan.*belum dapat diperbarui/);
+  assert.equal(button('Tugaskan'), undefined);
+  assert.equal(button('Copot'), undefined);
+  assert.deepEqual(messages, []);
+  reloadFails = false;
+  button('Muat ulang daftar Asprak').props.onPress();
+  await flushAsyncWork();
+  assert.equal(assignments, 2);
+
+  reloadFails = true;
+  await button('Copot').props.onPress();
+  assert.equal(assigned, false);
+  assert.match(banner('warning').props.message, /dicopot.*belum dapat diperbarui/);
+  assert.equal(button('Copot'), undefined);
+  reloadFails = false;
+  button('Muat ulang daftar Asprak').props.onPress();
+  await flushAsyncWork();
+  assert.equal(revokes, 1);
+  const successful = button('Tugaskan').props.onPress();
+  confirmMutation();
+  await successful;
+  assert.equal(messages.length, 1);
+  assert.ok(button('Copot'));
+  button('Buat akun Asprak').props.onPress();
+  mutationFails = true;
+  const create = button('Simpan akun dan tugaskan').props.onPress;
+  create();
+  create();
+  await flushAsyncWork();
+  assert.equal(provisions, 1);
+  assert.match(banner('warning').props.message, /Akun Asprak berhasil dibuat.*belum berhasil/);
+  mutationFails = false;
+  button('Ulangi penugasan kelas').props.onPress();
+  confirmMutation();
+  await flushAsyncWork();
+  assert.equal(provisions, 1);
+  assert.match(messages.at(-1), /Akun Asprak berhasil dibuat.*ditugaskan/);
+});
 
 test('validates latitude and longitude inclusively and rejects non-finite or nonnumeric coordinates', () => {
   for (const [latitude, longitude] of [[-90, -180], [90, 180], [0, 0]]) {
@@ -782,12 +1124,17 @@ test('lab CRUD persists the master schema and waits for acknowledgements or erro
   });
   const actor = { uid: 'assistant', role: 'aslab', managedCourseIds: ['different-course'] };
   const student = { uid: 'student', role: 'praktikan' };
-  await assert.rejects(saveLaboratory(student, lab), /Hanya aslab/);
+  async function assertSaveFailed(input, expected, user = actor) {
+    const result = await saveLaboratory(user, input);
+    assert.equal(result.status, 'FAILED');
+    assert.match(result.cause.message, expected);
+  }
+  await assertSaveFailed(lab, /Hanya aslab/, student);
   await assert.rejects(archiveLaboratory(student, lab.id), /Hanya aslab/);
-  await assert.rejects(saveLaboratory(actor, { ...lab, radiusMeters: 5 }), /Radius/);
-  await assert.rejects(saveLaboratory(actor, lab), /Pilih mata kuliah aktif/);
-  await assert.rejects(saveLaboratory(actor, { ...lab, courseId: 'inactive' }), /nonaktif/);
-  await assert.rejects(saveLaboratory(actor, { ...lab, courseId: 'missing' }), /belum tersedia/);
+  await assertSaveFailed({ ...lab, radiusMeters: 5 }, /Radius/);
+  await assertSaveFailed(lab, /Pilih mata kuliah aktif/);
+  await assertSaveFailed({ ...lab, courseId: 'inactive' }, /nonaktif/);
+  await assertSaveFailed({ ...lab, courseId: 'missing' }, /belum tersedia/);
   assert.deepEqual(writes, []);
 
   let confirmed = false;
@@ -814,7 +1161,9 @@ test('lab CRUD persists the master schema and waits for acknowledgements or erro
     },
   });
   pending[1].reject(Object.assign(new Error('offline'), { code: 'unavailable' }));
-  await assert.rejects(updating, { code: 'unavailable' });
+  const failed = await updating;
+  assert.equal(failed.status, 'FAILED');
+  assert.equal(failed.cause.code, 'unavailable');
 
   const archiving = archiveLaboratory(actor, lab.id);
   assert.deepEqual(writes[2], {
@@ -900,6 +1249,7 @@ test('lab form confirms writes, prevents double-submit, and keeps the draft on f
   const refs = new Map();
   const pending = [];
   const submitted = [];
+  const retries = [];
   const courseA = { id: 'course-a', kode: 'A', nama: 'Mata Kuliah A', aktif: true };
   const courseB = { id: 'course-b', kode: 'B', nama: 'Mata Kuliah B', aktif: true };
   let courses = [courseA];
@@ -931,6 +1281,10 @@ test('lab form confirms writes, prevents double-submit, and keeps the draft on f
         submitted.push(input);
         return new Promise((resolve, reject) => pending.push({ resolve, reject }));
       },
+      retryLaboratorySynchronization: async (_actor, id) => {
+        retries.push(id);
+        return { status: 'SAVED', laboratoryId: id, updatedSessions: 1 };
+      },
     },
     '@/services/maps/laboratories': laboratories,
     './LaboratoryMap': { LabPreview: 'preview' },
@@ -950,14 +1304,25 @@ test('lab form confirms writes, prevents double-submit, and keeps the draft on f
   submit();
   submit();
   assert.equal(pending.length, 1);
-  pending[0].reject(Object.assign(new Error('denied'), { code: 'permission-denied' }));
+  pending[0].resolve({ status: 'FAILED', cause: Object.assign(new Error('denied'), { code: 'permission-denied' }) });
   await flushAsyncWork();
   assert.ok(button('Simpan laboratorium'));
   assert.ok(elements().some((item) => item.type === 'banner' && /menolak/.test(item.props.message)));
   button('Simpan laboratorium').props.onPress();
-  pending[1].resolve();
+  pending[1].resolve({
+    status: 'SAVED_WITH_SYNC_ERROR', laboratoryId: lab.id, updatedSessions: 8,
+    error: { stage: 'sessions-commit', code: 'permission-denied' },
+  });
   await flushAsyncWork();
   assert.ok(button('Tambah laboratorium'));
+  assert.ok(elements().some((item) => item.type === 'banner' && item.props.tone === 'warning'
+    && /Laboratorium tersimpan.*8 sesi.*permission-denied/.test(item.props.message)));
+  assert.ok(!elements().some((item) => item.type === 'banner' && item.props.tone === 'success'));
+  button('Ulangi sinkronisasi sesi').props.onPress();
+  await flushAsyncWork();
+  assert.deepEqual(retries, [lab.id]);
+  assert.equal(submitted.length, 2);
+  assert.equal(button('Ulangi sinkronisasi sesi'), undefined);
   assert.ok(elements().some((item) => item.type === 'banner' && item.props.tone === 'success'));
   courses = [courseA, courseB, { id: 'inactive', kode: 'C', nama: 'Nonaktif', aktif: false }];
   button('Tambah laboratorium').props.onPress();
@@ -1012,6 +1377,7 @@ test('Kelola Lab lists legacy labs in Semua and filters only exact courses', () 
     '@/config/firebase': { getFirebaseDb: () => ({}) },
     '@/contexts/AuthContext': { useAuth: () => ({ pengguna: { role: 'aslab' } }) },
     '@/features/aslab/BulkInsertModal': { BulkInsertModal: 'bulk' },
+    '@/features/aslab/CourseManagementModal': { CourseManagementModal: 'course-modal' },
     '@/features/aslab/ManageAsprakModal': { ManageAsprakModal: 'assignment' },
     '@/features/aslab/MemberTransferModal': { MemberTransferModal: 'transfer' },
     '@/features/maps/LabManagementModal': { LabManagementModal: 'editor' },
@@ -1332,4 +1698,87 @@ test('confirming the picker changes only the form draft until Save and cancel re
   assert.equal(writes[0][1].latitude, -7.2345679);
   assert.equal(writes[0][1].longitude, 110.5678901);
   assert.equal(writes[0][2], lab.id);
+});
+
+test('course slug builder and validation reject blank or invalid course inputs', () => {
+  assert.equal(laboratories.buildCourseId('Praktikum Sistem Informasi', 'IF2106'), 'praktikum-sistem-informasi');
+  assert.equal(laboratories.buildCourseId('Jaringan Komputer', 'IF2107'), 'praktikum-jaringan-komputer');
+  assert.equal(laboratories.buildCourseId('Praktikum PPK', 'IF2104'), 'praktikum-ppk');
+  assert.equal(laboratories.validateCourseInput({ kode: '', nama: 'Sistem Informasi' }), 'Isi kode dan nama mata kuliah.');
+  assert.equal(laboratories.validateCourseInput({ kode: 'IF2106', nama: '   ' }), 'Isi kode dan nama mata kuliah.');
+  assert.equal(laboratories.validateCourseInput({ kode: 'IF2106', nama: 'Sistem Informasi', defaultGracePeriodMinutes: 200 }),
+    'Batas toleransi keterlambatan harus antara 0 dan 120 menit.');
+  assert.equal(laboratories.validateCourseInput({ kode: 'IF2106', nama: 'Sistem Informasi', defaultLateFineAmount: -1 }),
+    'Nominal denda tidak boleh bernilai negatif.');
+  assert.equal(laboratories.validateCourseInput({ kode: 'IF2106', nama: 'Praktikum Sistem Informasi' }), null);
+});
+
+test('saveCourseToFirestore enforces aslab role, unique kode, and supports create/update', async () => {
+  const store = new Map([
+    ['praktikum-ppk', { id: 'praktikum-ppk', kode: 'IF2104', nama: 'Praktikum Pemrograman Komputer', aktif: true }],
+  ]);
+  const dbToken = { kind: 'db' };
+  const docRef = (col, id) => ({ col, id });
+  const service = loadMapsSource('services/maps/laboratoryService', {
+    '@/config/firebase': { getFirebaseDb: () => dbToken },
+    './laboratories': laboratories,
+    'firebase/firestore': {
+      collection: (_db, name) => ({ col: name }),
+      doc: (parent, id) => docRef(parent.col, id),
+      getDocFromServer: async () => ({ exists: () => false, data: () => undefined }),
+      getDocsFromServer: async () => ({
+        docs: [...store.entries()].map(([id, data]) => ({ id, data: () => data })),
+      }),
+      onSnapshot: () => () => {},
+      query: () => ({}),
+      runTransaction: async (_db, run) => run({
+        get: async (ref) => ({ exists: () => store.has(ref.id) }),
+        set: (ref, payload) => { store.set(ref.id, payload); },
+      }),
+      serverTimestamp: () => 'SERVER_TS',
+      updateDoc: async (ref, patch) => {
+        store.set(ref.id, { ...(store.get(ref.id) ?? {}), ...patch });
+      },
+      where: () => ({}),
+      writeBatch: () => ({ set: () => {}, update: () => {}, commit: async () => {} }),
+    },
+  });
+
+  await assert.rejects(
+    () => service.saveCourseToFirestore({ uid: 'asprak-1', role: 'asprak' }, { kode: 'IF2107', nama: 'Praktikum Jaringan' }),
+    /Hanya aslab/,
+  );
+
+  const aslab = { uid: 'aslab-1', role: 'aslab' };
+  await assert.rejects(
+    () => service.saveCourseToFirestore(aslab, { kode: 'if2104', nama: 'Duplikat PPK' }),
+    /sudah terdaftar/,
+  );
+
+  const created = await service.saveCourseToFirestore(aslab, {
+    kode: 'IF2106',
+    nama: 'Praktikum Sistem Informasi',
+  });
+  assert.deepEqual(created, {
+    id: 'praktikum-sistem-informasi',
+    kode: 'IF2106',
+    nama: 'Praktikum Sistem Informasi',
+    aktif: true,
+  });
+  assert.equal(store.get('praktikum-sistem-informasi')?.defaultGracePeriodMinutes, 15);
+  assert.equal(store.get('praktikum-sistem-informasi')?.defaultLateFineAmount, 10000);
+
+  const updated = await service.saveCourseToFirestore(aslab, {
+    id: 'praktikum-sistem-informasi',
+    kode: 'SI2106',
+    nama: 'Praktikum Sistem Informasi Lanjut',
+    aktif: false,
+  });
+  assert.deepEqual(updated, {
+    id: 'praktikum-sistem-informasi',
+    kode: 'SI2106',
+    nama: 'Praktikum Sistem Informasi Lanjut',
+    aktif: false,
+  });
+  assert.equal(store.get('praktikum-sistem-informasi')?.aktif, false);
 });

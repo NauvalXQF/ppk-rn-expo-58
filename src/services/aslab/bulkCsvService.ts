@@ -20,6 +20,18 @@ export interface BulkRowItem<T = Record<string, string>> {
   isValid: boolean;
 }
 
+export function summarizeBulkPreview(rows: readonly Pick<BulkRowItem, 'status' | 'isValid'>[]) {
+  const acceptedCount = rows.filter((row) => row.status === 'accepted' && row.isValid).length;
+  const deniedCount = rows.filter((row) => row.status === 'denied').length;
+  const invalidAcceptedCount = rows.length - acceptedCount - deniedCount;
+  return {
+    acceptedCount,
+    deniedCount,
+    invalidAcceptedCount,
+    canSave: acceptedCount > 0 && invalidAcceptedCount === 0,
+  };
+}
+
 export type LabRowData = {
   nama: string;
   kode: string;

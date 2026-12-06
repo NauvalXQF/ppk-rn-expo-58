@@ -1,11 +1,7 @@
 import { parseArgs } from 'node:util';
 import { applicationDefault, deleteApp, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-
-const catalog = [
-  { id: 'praktikum-ppk', kode: 'IF2104', nama: 'Praktikum Pemrograman Komputer' },
-  { id: 'praktikum-bd', kode: 'IF2105', nama: 'Praktikum Basis Data' },
-];
+import { courseCatalog as catalog } from './courseCatalog.mjs';
 
 const { values } = parseArgs({
   options: { project: { type: 'string' }, apply: { type: 'boolean', default: false } },

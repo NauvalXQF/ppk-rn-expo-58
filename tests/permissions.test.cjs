@@ -297,6 +297,25 @@ test('submitLeaveRequest still saves pending request when AI fails and supports 
   unsub();
 });
 
+test('classification write failure retains the saved leave and retry uses its original ID', async () => {
+  const repository = createInMemoryPermissionRepository();
+  const input = { actor: praktikanActor, session: sampleSession, reason: 'Izin karena sakit' };
+  const result = await submitLeaveRequest(input, { repository: {
+    ...repository,
+    async updateAiClassification() { throw new Error('unavailable'); },
+  } });
+  assert.match(result.aiWarning, /belum dapat dikonfirmasi/);
+  assert.equal(result.request.status, 'pending');
+  await assert.rejects(() => submitLeaveRequest(input, { repository }), /sudah/i);
+  const retried = await retryLeaveAiClassification(praktikanActor, result.request, { repository });
+  assert.equal(retried.request.id, result.request.id);
+  const primaryFailure = new Error('primary write failed');
+  await assert.rejects(() => submitLeaveRequest(input, { repository: {
+    ...repository,
+    async createLeaveRequest() { throw primaryFailure; },
+  } }), primaryFailure);
+});
+
 test('submitLeaveRequest enforces praktikan role and enrolled class membership', async () => {
   const repository = createInMemoryPermissionRepository();
 
@@ -529,19 +548,6 @@ test('firestorePermissionRepository complies with firestore.rules create/update 
     collection: (_db, name) => ({ path: name }),
     doc: (_db, name, id) => ({ path: `${name}/${id}`, id }),
     serverTimestamp: () => fakeServerTs,
-    updateDoc: async (_ref, data) => {
-      aiUpdates.push(data);
-    },
-    getDoc: async (ref) => ({
-      exists: () => storedDocs.has(ref.path),
-      id: ref.id,
-      data: () => ({
-        ...storedDocs.get(ref.path),
-        ...(aiUpdates[0] ?? {}),
-        createdAt: { toDate: () => new Date('2026-10-21T08:00:00.000Z') },
-        updatedAt: { toDate: () => new Date('2026-10-21T08:01:00.000Z') },
-      }),
-    }),
     runTransaction: async (_db, handler) => {
       const tx = {
         get: async (ref) => ({
@@ -554,7 +560,7 @@ test('firestorePermissionRepository complies with firestore.rules create/update 
           createdDocs.push(data);
         },
         update: (ref, patch) => {
-          txUpdates.push(patch);
+          (patch.ai ? aiUpdates : txUpdates).push(patch);
           storedDocs.set(ref.path, { ...storedDocs.get(ref.path), ...patch });
         },
       };
