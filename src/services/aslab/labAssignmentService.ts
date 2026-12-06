@@ -102,9 +102,39 @@ export function reuseConfirmedProvisioning(provision: ProvisionUsersFn): Provisi
   };
 }
 
-function describeProvisionFailure(code?: string) {
-  if (code === 'PROVISIONING_PROFILE_UNCONFIRMED') return 'akun Auth tersedia, penyimpanan profil belum terkonfirmasi.';
-  if (code === 'PROVISIONING_ACTIVATION_UNCONFIRMED') return 'akun Auth dan profil tersedia, aktivasi belum terkonfirmasi.';
+const PROVISION_FAILURE_MESSAGES: Record<string, string> = {
+  PROVISIONING_PROFILE_UNCONFIRMED: 'akun Auth tersedia, penyimpanan profil belum terkonfirmasi.',
+  PROVISIONING_ACTIVATION_UNCONFIRMED: 'akun Auth dan profil tersedia, aktivasi belum terkonfirmasi.',
+  IDENTITY_REVIEW_REQUIRED:
+    'profil akun existing belum memiliki NIM/NIP terverifikasi; lengkapi profil melalui admin terotorisasi lalu ulangi baris ini (IDENTITY_REVIEW_REQUIRED).',
+  IDENTITY_MISMATCH:
+    'NIM/NIP pada CSV tidak cocok dengan profil akun existing (IDENTITY_MISMATCH).',
+  IDENTITY_IN_USE:
+    'NIM/NIP sudah dipakai oleh akun lain (IDENTITY_IN_USE).',
+  ROLE_MISMATCH:
+    'peran akun existing tidak sesuai dengan target impor (ROLE_MISMATCH).',
+  ACCOUNT_DISABLED:
+    'akun existing dalam status nonaktif (ACCOUNT_DISABLED).',
+  ACCOUNT_CREATION_DISABLED:
+    'pembuatan akun baru belum diaktifkan pada backend (ACCOUNT_CREATION_DISABLED).',
+  DUPLICATE_ROW:
+    'email atau NIM/NIP duplikat dalam daftar impor (DUPLICATE_ROW).',
+  INVALID_ROW:
+    'format email, nama, atau NIM/NIP tidak valid (INVALID_ROW).',
+  PROFILE_REVIEW_REQUIRED:
+    'profil akun existing perlu ditinjau karena data email atau UID tidak konsisten (PROFILE_REVIEW_REQUIRED).',
+  ACCOUNT_RESERVATION_CONFLICT:
+    'reservasi akun bentrok; periksa kembali data baris ini (ACCOUNT_RESERVATION_CONFLICT).',
+  ACCOUNT_CHANGED_RETRY:
+    'data akun berubah saat proses; coba ulangi baris ini (ACCOUNT_CHANGED_RETRY).',
+  PROVISIONING_RETRY:
+    'proses akun belum selesai; coba ulangi baris ini (PROVISIONING_RETRY).',
+};
+
+export function describeProvisionFailure(code?: string): string {
+  if (code && PROVISION_FAILURE_MESSAGES[code]) {
+    return PROVISION_FAILURE_MESSAGES[code];
+  }
   return code ?? 'PROVISIONING_FAILED';
 }
 
@@ -255,7 +285,7 @@ export async function provisionSingleAsprak(
   if (!result?.uid || (result.outcome !== 'created' && result.outcome !== 'existing')) {
     if (result?.code === 'ACCOUNT_CREATION_DISABLED') throw new Error('Pembuatan akun belum diaktifkan pada backend.');
     if (result?.outcome === 'conflict') {
-      throw new Error(`Email atau identitas perlu diperiksa (${result.code ?? 'CONFLICT'}).`);
+      throw new Error(`Email atau identitas perlu diperiksa: ${describeProvisionFailure(result.code)}`);
     }
     throw new Error(`Akun belum terkonfirmasi (${result?.code ?? 'PROVISIONING_RETRY'}). Coba lagi dengan data yang sama.`);
   }

@@ -233,7 +233,7 @@ export type AppAction =
   | { type: 'HAPUS_KELAS'; kelasId: string }
   | { type: 'TAMBAH_PESERTA'; peserta: Praktikan }
   | { type: 'UBAH_PESERTA'; peserta: Praktikan }
-  | { type: 'HAPUS_PESERTA'; praktikanId: string }
+  | { type: 'HAPUS_PESERTA'; praktikanId: string; kelasId?: string }
   | { type: 'TAMBAH_JADWAL'; jadwal: Jadwal }
   | { type: 'UBAH_JADWAL'; jadwal: Jadwal }
   | { type: 'HAPUS_JADWAL'; jadwalId: string }

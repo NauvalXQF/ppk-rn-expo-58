@@ -274,12 +274,16 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         ...action.peserta,
         nim: action.peserta.nim.trim() || '-',
       };
-      const exists = state.pengguna.some((u) => u.id === normalized.id);
+      const exists = state.pengguna.some(
+        (u) => u.peran === 'praktikan' && u.id === normalized.id && u.kelasId === normalized.kelasId,
+      );
       return {
         ...state,
         pengguna: exists
           ? state.pengguna.map((u) =>
-              u.id === normalized.id ? normalized : u,
+              u.peran === 'praktikan' && u.id === normalized.id && u.kelasId === normalized.kelasId
+                ? normalized
+                : u,
             )
           : [...state.pengguna, normalized],
       };
@@ -294,7 +298,9 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return {
         ...state,
         pengguna: state.pengguna.map((u) =>
-          u.id === normalized.id ? normalized : u,
+          u.peran === 'praktikan' && u.id === normalized.id && u.kelasId === normalized.kelasId
+            ? normalized
+            : u,
         ),
       };
     }
@@ -303,7 +309,11 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return {
         ...state,
         pengguna: state.pengguna.filter(
-          (u) => !(u.peran === 'praktikan' && u.id === action.praktikanId),
+          (u) => !(
+            u.peran === 'praktikan' &&
+            u.id === action.praktikanId &&
+            (!action.kelasId || u.kelasId === action.kelasId)
+          ),
         ),
       };
     }
@@ -422,7 +432,7 @@ export interface AppContextValue {
     nim?: string;
     kelasId: string;
   }) => Promise<Praktikan>;
-  hapusPeserta: (praktikanId: string) => Promise<void>;
+  hapusPeserta: (praktikanId: string, kelasId?: string) => Promise<void>;
   simpanJadwal: (input: {
     id?: string;
     kelasId: string;
@@ -773,25 +783,30 @@ export function AppProvider({ children }: PropsWithChildren) {
 
   const simpanPeserta = useCallback(
     async (input: { id?: string; nama: string; nim?: string; kelasId: string }) =>
-      runAsync(() => saveClassMemberToFirestore(state.currentUser, input)),
+      runAsync(() => saveClassMemberToFirestore(state.currentUser, input), false),
     [runAsync, state.currentUser],
   );
 
   const hapusPeserta = useCallback(
-    async (praktikanId: string) =>
+    async (praktikanId: string, kelasId?: string) =>
       runAsync(async () => {
+        const explicitClassId = kelasId?.trim();
         const targets = state.pengguna.filter(
-          (u): u is Praktikan => u.peran === 'praktikan' && u.id === praktikanId,
+          (u): u is Praktikan =>
+            u.peran === 'praktikan' &&
+            u.id === praktikanId &&
+            (!explicitClassId || u.kelasId === explicitClassId),
         );
-        if (isRemote && targets.length !== 1) {
+        const resolvedClassId = explicitClassId || (targets.length === 1 ? targets[0]?.kelasId : undefined);
+        if (isRemote && (!resolvedClassId || (!explicitClassId && targets.length !== 1))) {
           throw new Error('Tidak dapat menentukan kelas keanggotaan untuk UID ini.');
         }
         await deleteClassMemberFromFirestore(
           state.currentUser,
           praktikanId,
-          targets[0]?.kelasId,
+          resolvedClassId,
         );
-        if (!isRemote) rawDispatch({ type: 'HAPUS_PESERTA', praktikanId });
+        if (!isRemote) rawDispatch({ type: 'HAPUS_PESERTA', praktikanId, kelasId: resolvedClassId });
       }),
     [isRemote, runAsync, state.currentUser, state.pengguna],
   );

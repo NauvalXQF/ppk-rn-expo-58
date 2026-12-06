@@ -114,6 +114,12 @@ export default function KelolaLabScreen() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
+  useEffect(() => {
+    if (!feedbackSuccess || manageAsprakVisible) return;
+    const timer = setTimeout(() => setFeedbackSuccess(null), 2000);
+    return () => clearTimeout(timer);
+  }, [feedbackSuccess, manageAsprakVisible]);
+
   const handleRefresh = () => {
     setRefreshing(true);
     labData.retry();

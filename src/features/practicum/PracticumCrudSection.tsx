@@ -33,6 +33,7 @@ import {
 import { activeLaboratories, resolveScheduleRoom } from '@/services/maps/laboratories';
 import { subscribeLaboratories } from '@/services/maps/laboratoryService';
 import {
+  findSameCourseClassConflict,
   resolveClassCourseId,
   SessionScheduleChoiceRequired,
   subscribeClassCourseIds,
@@ -65,6 +66,7 @@ type AccountFilter = 'unassigned' | 'all';
 type PendingDeleteTarget = {
   type: CrudTab;
   id: string;
+  kelasId?: string;
   label: string;
 };
 
@@ -177,8 +179,7 @@ export function PracticumCrudSection() {
       ? 'sesi'
       : activeTab;
   const defaultKelasId = state.kelas[0]?.id ?? '';
-  const visibleError = viewMode === 'form' && effectiveTab !== 'peserta'
-    ? formError.message : error;
+  const visibleError = viewMode === 'form' ? formError.message : error;
   const activeKelasPeserta = state.kelas.some((k) => k.id === kelasPeserta)
     ? kelasPeserta
     : defaultKelasId;
@@ -336,7 +337,7 @@ export function PracticumCrudSection() {
         await hapusKelas(target.id);
         showSuccess('Kelas diarsipkan.');
       } else {
-        await hapusPeserta(target.id);
+        await hapusPeserta(target.id, target.kelasId);
         showSuccess('Peserta dihapus dari kelas.');
       }
     } catch {
@@ -419,6 +420,7 @@ export function PracticumCrudSection() {
   };
 
   const handleSavePeserta = async () => {
+    const operation = formError.reset();
     try {
       await simpanPeserta({
         id: editPesertaId ?? (uidPeserta.trim() || undefined),
@@ -426,6 +428,7 @@ export function PracticumCrudSection() {
         nim: nimPeserta,
         kelasId: activeKelasPeserta,
       });
+      if (!formError.isCurrent(operation)) return;
       showSuccess(
         editPesertaId
           ? 'Data peserta diperbarui.'
@@ -433,8 +436,8 @@ export function PracticumCrudSection() {
       );
       resetPesertaForm();
       setViewMode('list');
-    } catch {
-      // Error ditangani di context
+    } catch (cause) {
+      formError.report(operation, cause);
     }
   };
 
@@ -1056,7 +1059,7 @@ export function PracticumCrudSection() {
                                   setEditPesertaId(p.id);
                                   setUidPeserta(p.id);
                                   setNamaPeserta(p.nama);
-                                  setNimPeserta(p.nim);
+                                  setNimPeserta(p.nim === '-' ? '' : p.nim);
                                   setKelasPeserta(p.kelasId);
                                   setViewMode('form');
                                 }}
@@ -1069,7 +1072,8 @@ export function PracticumCrudSection() {
                                   setPendingDelete({
                                     type: 'peserta',
                                     id: p.id,
-                                    label: p.nama,
+                                    kelasId: p.kelasId,
+                                    label: `${p.nama} (${k?.nama ?? p.kelasId})`,
                                   })
                                 }
                                 style={[styles.miniBtn, styles.miniBtnDanger]}
@@ -1334,13 +1338,18 @@ export function PracticumCrudSection() {
                               {selectedAccount
                                 ? `${selectedAccount.email} · ${
                                     (() => {
-                                      const ex = pesertaList.find(
+                                      const enrolled = pesertaList.filter(
                                         (p) => p.id === selectedAccount.uid,
                                       );
-                                      return ex
-                                        ? (state.kelas.find(
-                                            (k) => k.id === ex.kelasId,
-                                          )?.nama ?? ex.kelasId)
+                                      return enrolled.length > 0
+                                        ? enrolled
+                                            .map(
+                                              (ex) =>
+                                                state.kelas.find(
+                                                  (k) => k.id === ex.kelasId,
+                                                )?.nama ?? ex.kelasId,
+                                            )
+                                            .join(', ')
                                         : 'Belum ada kelas';
                                     })()
                                   }`
@@ -1376,50 +1385,50 @@ export function PracticumCrudSection() {
                       onChangeText={setNimPeserta}
                     />
                     <Text style={styles.fieldLabel}>Pilih Kelas</Text>
-                    {renderKelasSelector(activeKelasPeserta, setKelasPeserta)}
+                    {renderKelasSelector(activeKelasPeserta, setKelasPeserta, Boolean(editPesertaId))}
 
                     {(() => {
                       const targetUid = editPesertaId ?? uidPeserta.trim();
-                      if (!targetUid) return null;
-                      const existing = pesertaList.find(
-                        (p) => p.id === targetUid,
-                      );
-                      if (!existing || existing.kelasId === activeKelasPeserta) {
-                        return null;
-                      }
-                      const fromKelas =
-                        state.kelas.find((k) => k.id === existing.kelasId)
-                          ?.nama ?? existing.kelasId;
-                      const toKelas =
-                        state.kelas.find((k) => k.id === activeKelasPeserta)
-                          ?.nama ?? activeKelasPeserta;
+                      const sameCourseConflict = !editPesertaId && targetUid
+                        ? findSameCourseClassConflict(
+                            pesertaList,
+                            state.kelas,
+                            targetUid,
+                            activeKelasPeserta,
+                          )
+                        : null;
                       return (
-                        <InfoBanner
-                          tone="warning"
-                          message={`Praktikan sudah terdaftar di ${fromKelas} pada praktikum yang sama. Gunakan menu Transfer Anggota di tab Kelola Lab untuk memindahkan ke ${toKelas}.`}
-                        />
+                        <>
+                          {sameCourseConflict ? (
+                            <InfoBanner
+                              tone="warning"
+                              message={`Praktikan sudah terdaftar di ${sameCourseConflict.fromClassName} pada praktikum yang sama. Gunakan menu Transfer Anggota di tab Kelola Lab untuk memindahkan ke ${sameCourseConflict.toClassName}.`}
+                            />
+                          ) : null}
+
+                          <View style={styles.formActions}>
+                            <View style={styles.col}>
+                              <AppButton
+                                label="Batal"
+                                variant="secondary"
+                                onPress={() => {
+                                  resetPesertaForm();
+                                  setViewMode('list');
+                                }}
+                              />
+                            </View>
+                            <View style={styles.col}>
+                              <AppButton
+                                label="Simpan Peserta"
+                                onPress={handleSavePeserta}
+                                loading={loading}
+                                disabled={Boolean(sameCourseConflict)}
+                              />
+                            </View>
+                          </View>
+                        </>
                       );
                     })()}
-
-                    <View style={styles.formActions}>
-                      <View style={styles.col}>
-                        <AppButton
-                          label="Batal"
-                          variant="secondary"
-                          onPress={() => {
-                            resetPesertaForm();
-                            setViewMode('list');
-                          }}
-                        />
-                      </View>
-                      <View style={styles.col}>
-                        <AppButton
-                          label="Simpan Peserta"
-                          onPress={handleSavePeserta}
-                          loading={loading}
-                        />
-                      </View>
-                    </View>
                   </View>
                 ) : null}
 
@@ -1463,14 +1472,16 @@ export function PracticumCrudSection() {
                     ) : (
                       filteredAccounts.map((acc) => {
                         const isSelected = uidPeserta === acc.uid;
-                        const existingMembership = pesertaList.find(
+                        const existingMemberships = pesertaList.filter(
                           (p) => p.id === acc.uid,
                         );
-                        const existingClassName = existingMembership
-                          ? (state.kelas.find(
-                              (k) => k.id === existingMembership.kelasId,
-                            )?.nama ?? existingMembership.kelasId)
-                          : null;
+                        const existingClassNames = existingMemberships
+                          .map(
+                            (m) =>
+                              state.kelas.find((k) => k.id === m.kelasId)
+                                ?.nama ?? m.kelasId,
+                          )
+                          .join(', ');
 
                         return (
                           <Pressable
@@ -1478,10 +1489,7 @@ export function PracticumCrudSection() {
                             onPress={() => {
                               setUidPeserta(acc.uid);
                               setNamaPeserta(acc.nama);
-                              if (acc.nim) setNimPeserta(acc.nim);
-                              if (existingMembership) {
-                                setKelasPeserta(existingMembership.kelasId);
-                              }
+                              setNimPeserta(acc.nim ?? '');
                               setViewMode('form');
                             }}
                             style={[
@@ -1493,8 +1501,8 @@ export function PracticumCrudSection() {
                               <Text style={styles.itemTitle}>{acc.nama}</Text>
                               <Text style={styles.itemMeta}>
                                 {acc.email} ·{' '}
-                                {existingClassName
-                                  ? `Kelas ${existingClassName}`
+                                {existingClassNames
+                                  ? `Kelas ${existingClassNames}`
                                   : 'Belum ada kelas'}
                               </Text>
                             </View>

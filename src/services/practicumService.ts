@@ -19,7 +19,7 @@ import {
   getFirebaseDb,
   hasConfiguredFirebaseApp,
 } from '@/config/firebaseApp';
-import { assertNoParallelMembership, buildClassMemberId, listActiveMemberships, prepareMembershipCoordination } from '@/services/classMembership';
+import { assertNoParallelMembership, buildClassMemberId, findSameCourseClassConflict, listActiveMemberships, prepareMembershipCoordination } from '@/services/classMembership';
 import { postSchedule } from '@/services/scheduleApi';
 import { isCourseId, readLaboratoryCourse } from '@/services/maps/laboratories';
 import { parseWibDateTimeMs, validateSessionStart, WIB_TIME_ZONE } from '@/utils/date';
@@ -59,7 +59,7 @@ export function getDb(): Firestore | null {
  * Konvensi ID deterministik classMembers sesuai docs/sprint-2/data-model.md:
  * {classId}_{uid}
  */
-export { buildClassMemberId };
+export { buildClassMemberId, findSameCourseClassConflict };
 
 /**
  * Konvensi ID deterministik classAssignments:

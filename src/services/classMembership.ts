@@ -4,6 +4,31 @@ export function buildClassMemberId(classId: string, uid: string): string {
   return `${classId.trim()}_${uid.trim()}`;
 }
 
+export function findSameCourseClassConflict(
+  members: readonly { id: string; kelasId: string }[],
+  classes: readonly { id: string; nama: string; praktikumId: string }[],
+  uid: string,
+  targetClassId: string,
+): { fromClassId: string; fromClassName: string; toClassId: string; toClassName: string } | null {
+  const cleanUid = uid.trim();
+  const cleanTargetId = targetClassId.trim();
+  if (!cleanUid || !cleanTargetId) return null;
+  const targetClass = classes.find((k) => k.id === cleanTargetId);
+  if (!targetClass?.praktikumId) return null;
+  const conflict = members.find((m) => {
+    if (m.id !== cleanUid || m.kelasId === cleanTargetId) return false;
+    return classes.find((k) => k.id === m.kelasId)?.praktikumId === targetClass.praktikumId;
+  });
+  if (!conflict) return null;
+  const fromClassName = classes.find((k) => k.id === conflict.kelasId)?.nama ?? conflict.kelasId;
+  return {
+    fromClassId: conflict.kelasId,
+    fromClassName,
+    toClassId: cleanTargetId,
+    toClassName: targetClass.nama || cleanTargetId,
+  };
+}
+
 export async function prepareMembershipCoordination(
   db: Firestore, tx: Transaction, uid: string, courseId: string,
   current?: { memberId: string; classId: string }, next?: { memberId: string; classId: string },

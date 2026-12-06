@@ -195,3 +195,33 @@ test('Sprint 2 CRUD and Firestore sync actions enforce asisten role and update s
   state = appReducer(state, { type: 'HAPUS_PESERTA', praktikanId: 'praktikan-5' });
   assert.equal(selectors.selectTotalPraktikan(state, 'kelas-a'), 2);
 });
+
+test('appReducer tracks and removes multi-course praktikan memberships per kelasId', () => {
+  let state = appReducer(fresh(), {
+    type: 'SET_PENGGUNA',
+    pengguna: { id: 'aslab-1', peran: 'aslab', nama: 'Aslab Uji', nip: '19990001' },
+  });
+  state = appReducer(state, {
+    type: 'TAMBAH_PESERTA',
+    peserta: { id: 'mhs-multi', peran: 'praktikan', nama: 'Siti', nim: '2401', kelasId: 'kelas-a' },
+  });
+  state = appReducer(state, {
+    type: 'TAMBAH_PESERTA',
+    peserta: { id: 'mhs-multi', peran: 'praktikan', nama: 'Siti', nim: '2401', kelasId: 'kelas-bd' },
+  });
+  assert.equal(selectors.selectTotalPraktikan(state, 'kelas-a'), 3);
+  assert.equal(selectors.selectTotalPraktikan(state, 'kelas-bd'), 1);
+
+  state = appReducer(state, {
+    type: 'UBAH_PESERTA',
+    peserta: { id: 'mhs-multi', peran: 'praktikan', nama: 'Siti Updated', nim: '2401', kelasId: 'kelas-bd' },
+  });
+  const bdEntry = state.pengguna.find((u) => u.id === 'mhs-multi' && u.kelasId === 'kelas-bd');
+  const aEntry = state.pengguna.find((u) => u.id === 'mhs-multi' && u.kelasId === 'kelas-a');
+  assert.equal(bdEntry.nama, 'Siti Updated');
+  assert.equal(aEntry.nama, 'Siti');
+
+  state = appReducer(state, { type: 'HAPUS_PESERTA', praktikanId: 'mhs-multi', kelasId: 'kelas-bd' });
+  assert.equal(selectors.selectTotalPraktikan(state, 'kelas-bd'), 0);
+  assert.equal(selectors.selectTotalPraktikan(state, 'kelas-a'), 3);
+});

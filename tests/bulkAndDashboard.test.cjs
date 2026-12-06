@@ -897,3 +897,55 @@ test('A-09 Git ignores credential variants, keeps templates and preserves the An
   assert.ok(eas.includes('.[Ee][Nn][Vv]*'));
   assert.ok(eas.indexOf('/google-services.json') < eas.indexOf('!/google-services.json'));
 });
+
+test('OBS-02 Opsi A formats clear Indonesian errors for IDENTITY_REVIEW_REQUIRED and IDENTITY_MISMATCH', async () => {
+  const labAssignmentService = loadSource('services/aslab/labAssignmentService', {
+    '@/config/firebase': {
+      getFirebaseDb: () => ({}),
+      getFirebaseAuth: () => ({ currentUser: null }),
+    },
+    '@/services/payments/paymentData': {
+      resolvePaymentApiOrigin: () => 'http://localhost:4000',
+    },
+    'firebase/firestore': {
+      collection: () => ({}),
+      doc: () => ({}),
+      serverTimestamp: () => 'server-time',
+      writeBatch: () => ({}),
+      runTransaction: async () => {},
+      arrayUnion: (...items) => items,
+      arrayRemove: (...items) => items,
+      query: () => ({}),
+      where: () => ({}),
+      getDoc: async () => ({ exists: () => false }),
+      getDocs: async () => ({ docs: [] }),
+      getDocsFromServer: async () => ({ docs: [] }),
+    },
+  });
+
+  assert.match(labAssignmentService.describeProvisionFailure('IDENTITY_REVIEW_REQUIRED'), /NIM\/NIP terverifikasi.*IDENTITY_REVIEW_REQUIRED/);
+  assert.match(labAssignmentService.describeProvisionFailure('IDENTITY_MISMATCH'), /tidak cocok.*IDENTITY_MISMATCH/);
+
+  const actorAslab = { uid: 'aslab-1', role: 'aslab', nama: 'Aslab', email: 'aslab@univ.ac.id' };
+  const rows = [
+    {
+      id: 'row-1', index: 1, status: 'accepted', isValid: true, errors: {},
+      data: { nim: '240601001', nama: 'Budi', email: 'budi@student.ac.id' },
+    },
+    {
+      id: 'row-2', index: 2, status: 'accepted', isValid: true, errors: {},
+      data: { nim: '240601002', nama: 'Siti', email: 'siti@student.ac.id' },
+    },
+  ];
+  const result = await labAssignmentService.commitBulkPraktikan(actorAslab, 'lab-1', rows, {
+    courseId: 'c1',
+    provisionUsers: async () => [
+      { rowId: 'row-1', outcome: 'conflict', code: 'IDENTITY_REVIEW_REQUIRED' },
+      { rowId: 'row-2', outcome: 'conflict', code: 'IDENTITY_MISMATCH' },
+    ],
+  });
+  assert.equal(result.successCount, 0);
+  assert.deepEqual(result.committedRowIds, []);
+  assert.match(result.errors[0], /Baris 1 \(budi@student\.ac\.id\):.*IDENTITY_REVIEW_REQUIRED/);
+  assert.match(result.errors[1], /Baris 2 \(siti@student\.ac\.id\):.*IDENTITY_MISMATCH/);
+});

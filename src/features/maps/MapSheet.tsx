@@ -83,16 +83,18 @@ const styles = StyleSheet.create({
   panelWrap: {
     width: '100%',
     maxWidth: 640,
-    alignSelf: 'center',
-  },
-  panel: {
     maxHeight: '88%',
-    width: '100%',
+    alignSelf: 'center',
     borderTopLeftRadius: Radius.xl,
     borderTopRightRadius: Radius.xl,
     backgroundColor: Colors.surface,
-    paddingTop: 12,
     ...Shadow.floating,
+  },
+  panel: {
+    width: '100%',
+    maxHeight: '100%',
+    flexShrink: 1,
+    paddingTop: 12,
   },
   fullScreen: {
     flex: 1,

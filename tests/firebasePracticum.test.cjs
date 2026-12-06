@@ -241,6 +241,35 @@ test('scoped multi-praktikum enrollment allows different praktikumId but blocks 
   );
 });
 
+test('findSameCourseClassConflict allows cross-course enrollment and catches parallel same-course classes', () => {
+  const { findSameCourseClassConflict } = setup().service;
+  const classes = [
+    { id: 'kelas-ppk-c', nama: 'PPK C', praktikumId: 'praktikum-ppk' },
+    { id: 'kelas-ppk-a', nama: 'PPK A', praktikumId: 'praktikum-ppk' },
+    { id: 'kelas-bd-b', nama: 'Basis Data B', praktikumId: 'praktikum-bd' },
+  ];
+  const members = [
+    { id: 'uid-1', kelasId: 'kelas-ppk-c' },
+    { id: 'uid-2', kelasId: 'kelas-bd-b' },
+    { id: 'uid-2', kelasId: 'kelas-ppk-c' },
+  ];
+
+  assert.equal(findSameCourseClassConflict(members, classes, 'uid-1', 'kelas-bd-b'), null);
+  assert.equal(findSameCourseClassConflict(members, classes, 'uid-1', 'kelas-ppk-c'), null);
+  assert.deepEqual(findSameCourseClassConflict(members, classes, 'uid-1', 'kelas-ppk-a'), {
+    fromClassId: 'kelas-ppk-c',
+    fromClassName: 'PPK C',
+    toClassId: 'kelas-ppk-a',
+    toClassName: 'PPK A',
+  });
+  assert.deepEqual(findSameCourseClassConflict(members, classes, 'uid-2', 'kelas-ppk-a'), {
+    fromClassId: 'kelas-ppk-c',
+    fromClassName: 'PPK C',
+    toClassId: 'kelas-ppk-a',
+    toClassName: 'PPK A',
+  });
+});
+
 test('membership listener opens class subscriptions only for canonical active records and revokes them', () => {
   const ref = 'classMembers/kelas-a_auth-praktikan';
   const { docs, service, listeners, emit } = setup({
