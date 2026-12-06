@@ -1333,6 +1333,7 @@ test('Kelola Lab lists legacy labs in Semua and filters only exact courses', () 
     '@/config/firebase': { getFirebaseDb: () => ({}) },
     '@/contexts/AuthContext': { useAuth: () => ({ pengguna: { role: 'aslab' } }) },
     '@/features/aslab/BulkInsertModal': { BulkInsertModal: 'bulk' },
+    '@/features/aslab/CourseManagementModal': { CourseManagementModal: 'course-modal' },
     '@/features/aslab/ManageAsprakModal': { ManageAsprakModal: 'assignment' },
     '@/features/aslab/MemberTransferModal': { MemberTransferModal: 'transfer' },
     '@/features/maps/LabManagementModal': { LabManagementModal: 'editor' },
@@ -1653,4 +1654,85 @@ test('confirming the picker changes only the form draft until Save and cancel re
   assert.equal(writes[0][1].latitude, -7.2345679);
   assert.equal(writes[0][1].longitude, 110.5678901);
   assert.equal(writes[0][2], lab.id);
+});
+
+test('course slug builder and validation reject blank or invalid course inputs', () => {
+  assert.equal(laboratories.buildCourseId('Praktikum Sistem Informasi', 'IF2106'), 'praktikum-sistem-informasi');
+  assert.equal(laboratories.buildCourseId('Jaringan Komputer', 'IF2107'), 'praktikum-jaringan-komputer');
+  assert.equal(laboratories.buildCourseId('Praktikum PPK', 'IF2104'), 'praktikum-ppk');
+  assert.equal(laboratories.validateCourseInput({ kode: '', nama: 'Sistem Informasi' }), 'Isi kode dan nama mata kuliah.');
+  assert.equal(laboratories.validateCourseInput({ kode: 'IF2106', nama: '   ' }), 'Isi kode dan nama mata kuliah.');
+  assert.equal(laboratories.validateCourseInput({ kode: 'IF2106', nama: 'Sistem Informasi', defaultGracePeriodMinutes: 200 }),
+    'Batas toleransi keterlambatan harus antara 0 dan 120 menit.');
+  assert.equal(laboratories.validateCourseInput({ kode: 'IF2106', nama: 'Sistem Informasi', defaultLateFineAmount: -1 }),
+    'Nominal denda tidak boleh bernilai negatif.');
+  assert.equal(laboratories.validateCourseInput({ kode: 'IF2106', nama: 'Praktikum Sistem Informasi' }), null);
+});
+
+test('saveCourseToFirestore enforces aslab role, unique kode, and supports create/update', async () => {
+  const store = new Map([
+    ['praktikum-ppk', { id: 'praktikum-ppk', kode: 'IF2104', nama: 'Praktikum Pemrograman Komputer', aktif: true }],
+  ]);
+  const dbToken = { kind: 'db' };
+  const docRef = (col, id) => ({ col, id });
+  const service = loadMapsSource('services/maps/laboratoryService', {
+    '@/config/firebase': { getFirebaseDb: () => dbToken },
+    './laboratories': laboratories,
+    'firebase/firestore': {
+      collection: (_db, name) => ({ col: name }),
+      doc: (parent, id) => docRef(parent.col, id),
+      getDocFromServer: async () => ({ exists: () => false, data: () => undefined }),
+      getDocsFromServer: async () => ({
+        docs: [...store.entries()].map(([id, data]) => ({ id, data: () => data })),
+      }),
+      onSnapshot: () => () => {},
+      query: () => ({}),
+      runTransaction: async () => undefined,
+      serverTimestamp: () => 'SERVER_TS',
+      setDoc: async (ref, payload) => { store.set(ref.id, payload); },
+      updateDoc: async (ref, patch) => {
+        store.set(ref.id, { ...(store.get(ref.id) ?? {}), ...patch });
+      },
+      where: () => ({}),
+      writeBatch: () => ({ set: () => {}, update: () => {}, commit: async () => {} }),
+    },
+  });
+
+  await assert.rejects(
+    () => service.saveCourseToFirestore({ uid: 'asprak-1', role: 'asprak' }, { kode: 'IF2107', nama: 'Praktikum Jaringan' }),
+    /Hanya aslab/,
+  );
+
+  const aslab = { uid: 'aslab-1', role: 'aslab' };
+  await assert.rejects(
+    () => service.saveCourseToFirestore(aslab, { kode: 'if2104', nama: 'Duplikat PPK' }),
+    /sudah terdaftar/,
+  );
+
+  const created = await service.saveCourseToFirestore(aslab, {
+    kode: 'IF2106',
+    nama: 'Praktikum Sistem Informasi',
+  });
+  assert.deepEqual(created, {
+    id: 'praktikum-sistem-informasi',
+    kode: 'IF2106',
+    nama: 'Praktikum Sistem Informasi',
+    aktif: true,
+  });
+  assert.equal(store.get('praktikum-sistem-informasi')?.defaultGracePeriodMinutes, 15);
+  assert.equal(store.get('praktikum-sistem-informasi')?.defaultLateFineAmount, 10000);
+
+  const updated = await service.saveCourseToFirestore(aslab, {
+    id: 'praktikum-sistem-informasi',
+    kode: 'SI2106',
+    nama: 'Praktikum Sistem Informasi Lanjut',
+    aktif: false,
+  });
+  assert.deepEqual(updated, {
+    id: 'praktikum-sistem-informasi',
+    kode: 'SI2106',
+    nama: 'Praktikum Sistem Informasi Lanjut',
+    aktif: false,
+  });
+  assert.equal(store.get('praktikum-sistem-informasi')?.aktif, false);
 });

@@ -28,6 +28,7 @@ import {
   saveScheduleToFirestore,
   isPracticumNotificationUnconfirmed,
   saveSessionToFirestore,
+  subscribeCoursesRealtime,
   subscribePracticumRealtime,
   updateSessionStatusInFirestore,
 } from '@/services/practicumService';
@@ -579,6 +580,16 @@ export function AppProvider({ children }: PropsWithChildren) {
 
     return unsub;
   }, [isRemote, currentUserId, currentUserRole]);
+
+  useEffect(() => {
+    if (!isRemote || !currentUserId) return;
+    return subscribeCoursesRealtime(
+      (praktikum) => {
+        rawDispatch({ type: 'SYNC_FIRESTORE', payload: { praktikum } });
+      },
+      (msg) => setError(msg),
+    );
+  }, [isRemote, currentUserId]);
 
   const managedLeaveClassesKey = state.currentUser?.peran === 'aslab'
     ? JSON.stringify(state.kelas.map((kelas) => kelas.id).sort())

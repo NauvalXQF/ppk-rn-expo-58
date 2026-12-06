@@ -11,6 +11,59 @@ export interface LaboratoryCourse {
   aktif: boolean;
 }
 
+export interface CourseInput {
+  id?: string;
+  kode: string;
+  nama: string;
+  aktif?: boolean;
+  defaultGracePeriodMinutes?: number;
+  defaultLateFineAmount?: number;
+}
+
+export function normalizeCourseSlug(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export function buildCourseId(nama: string, kode: string): string {
+  const withoutPrefix = nama.trim().replace(/^praktikum\s+/i, '');
+  const slug = normalizeCourseSlug(withoutPrefix) || normalizeCourseSlug(kode);
+  if (!slug) return '';
+  return slug.startsWith('praktikum-') ? slug : `praktikum-${slug}`;
+}
+
+export function validateCourseInput(input: CourseInput): string | null {
+  const kode = input.kode.trim();
+  const nama = input.nama.trim();
+  if (!kode || !nama) {
+    return 'Isi kode dan nama mata kuliah.';
+  }
+  if (input.id !== undefined) {
+    const trimmedId = input.id.trim();
+    if (!isCourseId(trimmedId)) {
+      return 'ID mata kuliah tidak valid.';
+    }
+  } else if (!buildCourseId(nama, kode)) {
+    return 'Kode atau nama mata kuliah harus mengandung huruf atau angka.';
+  }
+  if (
+    input.defaultGracePeriodMinutes !== undefined
+    && !validGracePeriod(input.defaultGracePeriodMinutes)
+  ) {
+    return 'Batas toleransi keterlambatan harus antara 0 dan 120 menit.';
+  }
+  if (
+    input.defaultLateFineAmount !== undefined
+    && !validLateFineAmount(input.defaultLateFineAmount)
+  ) {
+    return 'Nominal denda tidak boleh bernilai negatif.';
+  }
+  return null;
+}
+
 export function isCourseId(value: string): boolean {
   return value.trim() === value && value.length > 0 && value.length <= 512
     && !value.includes('/') && value !== '.' && value !== '..' && !/^__.*__$/.test(value);

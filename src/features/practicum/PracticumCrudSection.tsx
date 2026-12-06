@@ -30,13 +30,13 @@ import {
   Shadow,
   Spacing,
 } from '@/constants/theme';
-import { activeLaboratories, resolveScheduleRoom } from '@/services/maps/laboratories';
+import { activeLaboratories, resolveScheduleRoom, type LaboratoryCourse } from '@/services/maps/laboratories';
 import { subscribeLaboratories } from '@/services/maps/laboratoryService';
 import {
   findSameCourseClassConflict,
   resolveClassCourseId,
   SessionScheduleChoiceRequired,
-  subscribeClassCourseIds,
+  subscribeClassCourses,
   subscribeRegisteredPraktikanUsers,
   type RegisteredPraktikanAccount,
 } from '@/services/practicumService';
@@ -108,7 +108,7 @@ export function PracticumCrudSection() {
   const [editKelasId, setEditKelasId] = useState<string | undefined>();
   const [namaKelas, setNamaKelas] = useState('');
   const [mataKuliahKelas, setMataKuliahKelas] = useState<string>();
-  const [catalog, setCatalog] = useState<{ owner: string; ids?: string[]; failed?: boolean }>();
+  const [catalog, setCatalog] = useState<{ owner: string; courses?: LaboratoryCourse[]; failed?: boolean }>();
 
   // State form Peserta
   const [editPesertaId, setEditPesertaId] = useState<string | undefined>();
@@ -171,8 +171,11 @@ export function PracticumCrudSection() {
   const canManageAll = canManageClassesAndMembers(state.currentUser);
   const catalogOwner = state.currentUser?.id;
   const currentCatalog = catalog?.owner === catalogOwner ? catalog : undefined;
-  const managedCourses = isRemote ? currentCatalog?.ids ?? [] : state.praktikum.map((p) => p.id);
-  const catalogReady = !isRemote || currentCatalog?.ids !== undefined;
+  const courseOptions: LaboratoryCourse[] = isRemote
+    ? (currentCatalog?.courses ?? [])
+    : state.praktikum.map((p) => ({ id: p.id, kode: p.kode, nama: p.nama, aktif: true }));
+  const managedCourses = courseOptions.map((c) => c.id);
+  const catalogReady = !isRemote || currentCatalog?.courses !== undefined;
   const needsCourseSelection = !editKelasId && managedCourses.length > 1;
   const effectiveTab: CrudTab =
     !canManageAll && (activeTab === 'kelas' || activeTab === 'peserta')
@@ -198,8 +201,8 @@ export function PracticumCrudSection() {
     };
     let stop: (() => void) | undefined;
     try {
-      stop = subscribeClassCourseIds((ids) => {
-        if (active) setCatalog({ owner: catalogOwner, ids });
+      stop = subscribeClassCourses((courses) => {
+        if (active) setCatalog({ owner: catalogOwner, courses });
       }, onError);
     } catch {
       onError();
@@ -1283,9 +1286,13 @@ export function PracticumCrudSection() {
                       <View>
                         <Text style={styles.fieldLabel}>Mata kuliah</Text>
                         <View style={styles.chipRow}>
-                          {managedCourses.map((id) => (
-                            <FilterChip key={id} label={id} active={id === mataKuliahKelas}
-                              onPress={() => setMataKuliahKelas(id)} />
+                          {courseOptions.map((course) => (
+                            <FilterChip
+                              key={course.id}
+                              label={`${course.kode} · ${course.nama}`}
+                              active={course.id === mataKuliahKelas}
+                              onPress={() => setMataKuliahKelas(course.id)}
+                            />
                           ))}
                         </View>
                       </View>

@@ -21,7 +21,7 @@ import {
 } from '@/config/firebaseApp';
 import { assertNoParallelMembership, buildClassMemberId, findSameCourseClassConflict, listActiveMemberships, prepareMembershipCoordination } from '@/services/classMembership';
 import { postSchedule } from '@/services/scheduleApi';
-import { isCourseId, readLaboratoryCourse } from '@/services/maps/laboratories';
+import { isCourseId, readLaboratoryCourse, type LaboratoryCourse } from '@/services/maps/laboratories';
 import { parseWibDateTimeMs, validateSessionStart, WIB_TIME_ZONE } from '@/utils/date';
 import {
   DEFAULT_GRACE_PERIOD_MINUTES,
@@ -39,6 +39,7 @@ import {
   type Kelas,
   type Pengguna,
   type Praktikan,
+  type Praktikum,
   type Sesi,
   type StatusSesi,
 } from '@/types/models';
@@ -238,6 +239,24 @@ export function resolveClassCourseId(available: readonly string[], requested?: s
   throw new Error('Pilih mata kuliah untuk kelas baru.');
 }
 
+export function subscribeClassCourses(
+  onChange: (courses: LaboratoryCourse[]) => void,
+  onError: (error: Error) => void,
+) {
+  const db = getDb();
+  if (!db) return () => {};
+  return onSnapshot(collection(db, 'courses'), { includeMetadataChanges: true }, (snapshot) => {
+    if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
+    const courses = snapshot.docs
+      .flatMap((item) => {
+        const course = readLaboratoryCourse(item.id, item.data());
+        return course?.aktif ? [course] : [];
+      })
+      .sort((a, b) => a.kode.localeCompare(b.kode, 'id'));
+    onChange(courses);
+  }, onError);
+}
+
 export function subscribeClassCourseIds(
   onChange: (courseIds: string[]) => void,
   onError: (error: Error) => void,
@@ -246,6 +265,44 @@ export function subscribeClassCourseIds(
     if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
     onChange(snapshot.docs.flatMap((item) => readLaboratoryCourse(item.id, item.data())?.aktif ? [item.id] : []));
   }, onError);
+}
+
+export function subscribeCoursesRealtime(
+  onCourses: (courses: Praktikum[]) => void,
+  onError?: (message: string) => void,
+): Unsubscribe {
+  const db = getDb();
+  if (!db) return () => {};
+  return onSnapshot(
+    collection(db, 'courses'),
+    (snap) => {
+      const courses: Praktikum[] = snap.docs
+        .flatMap((item) => {
+          const data = item.data();
+          const course = readLaboratoryCourse(item.id, data);
+          if (!course) return [];
+          return [{
+            id: course.id,
+            kode: course.kode,
+            nama: course.nama,
+            ...(Array.isArray(data.aslabUids)
+              ? { aslabUids: data.aslabUids.filter((u): u is string => typeof u === 'string') }
+              : {}),
+            ...(typeof data.defaultGracePeriodMinutes === 'number'
+              ? { defaultGracePeriodMinutes: data.defaultGracePeriodMinutes }
+              : {}),
+            ...(typeof data.defaultLateFineAmount === 'number'
+              ? { defaultLateFineAmount: data.defaultLateFineAmount }
+              : {}),
+          }];
+        })
+        .sort((a, b) => a.kode.localeCompare(b.kode, 'id'));
+      if (courses.length > 0) {
+        onCourses(courses);
+      }
+    },
+    (err) => onError?.(`Gagal memuat daftar mata kuliah: ${err.message}`),
+  );
 }
 
 export async function saveClassToFirestore(

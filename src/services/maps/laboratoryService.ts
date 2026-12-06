@@ -7,6 +7,7 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -15,7 +16,19 @@ import {
 import { getFirebaseDb } from '@/config/firebase';
 import type { ProfilPengguna } from '@/services/authService';
 import type { Laboratory, LaboratoryInput } from '@/types/laboratory';
-import { isCourseId, readLaboratory, readLaboratoryCourse, validateLaboratory } from './laboratories';
+import {
+  DEFAULT_GRACE_PERIOD_MINUTES,
+  DEFAULT_LATE_FINE_AMOUNT,
+  buildCourseId,
+  isCourseId,
+  normalizeCourseSlug,
+  readLaboratory,
+  readLaboratoryCourse,
+  validateCourseInput,
+  validateLaboratory,
+  type CourseInput,
+  type LaboratoryCourse,
+} from './laboratories';
 
 export interface LaboratorySnapshot {
   laboratories: Laboratory[];
@@ -217,6 +230,83 @@ async function writeLaboratory(
   });
   await batch.commit();
   return { status: 'SAVED', laboratoryId: reference.id, updatedSessions: 0 };
+}
+
+export async function saveCourseToFirestore(
+  actor: ProfilPengguna | null,
+  input: CourseInput,
+): Promise<LaboratoryCourse> {
+  if (!actor?.uid || actor.role !== 'aslab') {
+    throw new Error('Hanya aslab yang dapat mengelola mata kuliah.');
+  }
+  const error = validateCourseInput(input);
+  if (error) throw new Error(error);
+
+  const kode = input.kode.trim();
+  const nama = input.nama.trim();
+  const aktif = input.aktif ?? true;
+  const db = getFirebaseDb();
+  const coursesRef = collection(db, 'courses');
+  const existingSnapshot = await getDocsFromServer(coursesRef);
+  const existingCourses = existingSnapshot.docs.flatMap((item) => {
+    const parsed = readLaboratoryCourse(item.id, item.data());
+    return parsed ? [parsed] : [];
+  });
+
+  const explicitId = input.id?.trim();
+  if (explicitId) {
+    const targetDoc = existingSnapshot.docs.find((item) => item.id === explicitId);
+    if (!targetDoc) {
+      throw new Error('Mata kuliah tidak ditemukan di Firestore.');
+    }
+    const duplicateKode = existingCourses.find(
+      (c) => c.id !== explicitId && c.kode.trim().toLowerCase() === kode.toLowerCase(),
+    );
+    if (duplicateKode) {
+      throw new Error(`Kode mata kuliah "${kode}" sudah digunakan oleh ${duplicateKode.nama}.`);
+    }
+    await updateDoc(doc(coursesRef, explicitId), {
+      kode,
+      nama,
+      aktif,
+      updatedBy: actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    return { id: explicitId, kode, nama, aktif };
+  }
+
+  const duplicateKode = existingCourses.find(
+    (c) => c.kode.trim().toLowerCase() === kode.toLowerCase(),
+  );
+  if (duplicateKode) {
+    throw new Error(`Kode mata kuliah "${kode}" sudah terdaftar.`);
+  }
+
+  const baseId = buildCourseId(nama, kode);
+  const existingIds = new Set(existingSnapshot.docs.map((item) => item.id));
+  const kodeSlug = normalizeCourseSlug(kode);
+  const courseId = existingIds.has(baseId) && kodeSlug
+    ? `${baseId}-${kodeSlug}`
+    : baseId;
+
+  if (!isCourseId(courseId) || existingIds.has(courseId)) {
+    throw new Error('ID mata kuliah sudah terdaftar.');
+  }
+
+  await setDoc(doc(coursesRef, courseId), {
+    id: courseId,
+    kode,
+    nama,
+    aktif,
+    aslabUids: [],
+    defaultGracePeriodMinutes: input.defaultGracePeriodMinutes ?? DEFAULT_GRACE_PERIOD_MINUTES,
+    defaultLateFineAmount: input.defaultLateFineAmount ?? DEFAULT_LATE_FINE_AMOUNT,
+    createdBy: actor.uid,
+    updatedBy: actor.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  return { id: courseId, kode, nama, aktif };
 }
 
 export async function archiveLaboratory(actor: ProfilPengguna | null, laboratoryId: string) {
