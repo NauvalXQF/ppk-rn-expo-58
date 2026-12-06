@@ -7,7 +7,6 @@ import {
   query,
   runTransaction,
   serverTimestamp,
-  setDoc,
   updateDoc,
   where,
   writeBatch,
@@ -293,18 +292,24 @@ export async function saveCourseToFirestore(
     throw new Error('ID mata kuliah sudah terdaftar.');
   }
 
-  await setDoc(doc(coursesRef, courseId), {
-    id: courseId,
-    kode,
-    nama,
-    aktif,
-    aslabUids: [],
-    defaultGracePeriodMinutes: input.defaultGracePeriodMinutes ?? DEFAULT_GRACE_PERIOD_MINUTES,
-    defaultLateFineAmount: input.defaultLateFineAmount ?? DEFAULT_LATE_FINE_AMOUNT,
-    createdBy: actor.uid,
-    updatedBy: actor.uid,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+  const courseRef = doc(coursesRef, courseId);
+  await runTransaction(db, async (transaction) => {
+    if ((await transaction.get(courseRef)).exists()) {
+      throw new Error('ID mata kuliah sudah terdaftar.');
+    }
+    transaction.set(courseRef, {
+      id: courseId,
+      kode,
+      nama,
+      aktif,
+      aslabUids: [],
+      defaultGracePeriodMinutes: input.defaultGracePeriodMinutes ?? DEFAULT_GRACE_PERIOD_MINUTES,
+      defaultLateFineAmount: input.defaultLateFineAmount ?? DEFAULT_LATE_FINE_AMOUNT,
+      createdBy: actor.uid,
+      updatedBy: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   });
   return { id: courseId, kode, nama, aktif };
 }

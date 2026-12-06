@@ -186,6 +186,22 @@ Lab D,D,Gedung D,-7.95,112.61,30,-5,10000,35`;
 // ============================================================================
 // 5. Bulk Praktikan & Asprak Validation & Accept/Deny Logic (T-04, T-05)
 // ============================================================================
+test('bulk preview counts a selected row with missing NIM only as needing correction', () => {
+  const [invalid, valid] = parseBulkPraktikanCsv(
+    'nim,nama,email\n,Existing Student,existing@example.com\n245150200111001,Valid Student,valid@example.com',
+  );
+  assert.ok(invalid.errors.nim);
+  assert.deepEqual(bulkCsvService.summarizeBulkPreview([invalid]), {
+    acceptedCount: 0, deniedCount: 0, invalidAcceptedCount: 1, canSave: false,
+  });
+  assert.deepEqual(bulkCsvService.summarizeBulkPreview([invalid, valid]), {
+    acceptedCount: 1, deniedCount: 0, invalidAcceptedCount: 1, canSave: false,
+  });
+  assert.deepEqual(bulkCsvService.summarizeBulkPreview([{ ...invalid, status: 'denied' }, valid]), {
+    acceptedCount: 1, deniedCount: 1, invalidAcceptedCount: 0, canSave: true,
+  });
+});
+
 test('T-04 & T-05: parses bulk praktikan/asprak and enforces valid email & name', () => {
   const csvPraktikan = `nim,nama,email
 245150200111001,Andi Pratama,andi@student.ac.id

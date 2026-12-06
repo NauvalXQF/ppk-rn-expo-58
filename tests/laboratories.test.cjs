@@ -123,6 +123,50 @@ test('laboratory master and session synchronization preserve Rules and report co
   await seed(doc(admin, 'users', actor.uid), { role: 'aslab' });
   await seed(doc(admin, 'users', prefix + '-student'), { role: 'praktikan' });
   await seed(doc(admin, 'courses', courseId), { nama: 'Kursus', kode: 'T', aktif: true });
+
+  await t.test('concurrent course creation cannot overwrite a course selected from the same catalog', async () => {
+    const nama = 'Concurrent course ' + prefix;
+    const inputs = [{ nama, kode: 'A-' + prefix }, { nama, kode: 'B-' + prefix }];
+    const id = laboratories.buildCourseId(nama, inputs[0].kode);
+    fixtures.push(doc(admin, 'courses', id));
+    let releaseCatalog;
+    const bothRead = new Promise((resolve) => { releaseCatalog = resolve; });
+    let catalogReads = 0;
+    const overrides = {
+      async getDocsFromServer(ref) {
+        const snapshot = await firestore.getDocsFromServer(ref);
+        if (++catalogReads === 2) releaseCatalog();
+        await bothRead;
+        return snapshot;
+      },
+    };
+    const results = await Promise.allSettled([
+      service(db, overrides).saveCourseToFirestore(actor, inputs[0]),
+      service(client({ sub: actor.uid }), overrides).saveCourseToFirestore(actor, inputs[1]),
+    ]);
+    const winner = results.find((result) => result.status === 'fulfilled');
+    const loser = results.find((result) => result.status === 'rejected');
+    assert.equal(winner?.value.id, id);
+    assert.match(loser?.reason.message ?? '', /ID mata kuliah sudah terdaftar/);
+    assert.equal((await read(doc(admin, 'courses', id))).kode, winner.value.kode);
+  });
+
+  await t.test('class creation requires an active course while existing classes can be archived', async () => {
+    const inactive = prefix + '-inactive';
+    const missing = prefix + '-missing';
+    await seed(doc(admin, 'courses', inactive), { nama: 'Kursus nonaktif', kode: 'I', aktif: false });
+    const activeClass = doc(db, 'classes', prefix + '-active-class');
+    const inactiveClass = doc(db, 'classes', prefix + '-inactive-class');
+    const data = (praktikumId) => ({ nama: 'Kelas', praktikumId });
+    fixtures.push(doc(admin, 'classes', activeClass.id));
+    await setDoc(activeClass, data(courseId));
+    await assert.rejects(setDoc(inactiveClass, data(inactive)), { code: 'permission-denied' });
+    await assert.rejects(setDoc(inactiveClass, data(missing)), { code: 'permission-denied' });
+    await seed(doc(admin, 'classes', inactiveClass.id), data(inactive));
+    assert.equal((await read(inactiveClass)).praktikumId, inactive);
+    await updateDoc(inactiveClass, { archived: true });
+    assert.equal((await read(inactiveClass)).archived, true);
+  });
   await seed(master, { ...lab, id: labId, courseId });
   const input = { ...lab, nama: 'Lab baru', radiusMeters: 42 };
   const { saveLaboratory } = service(db);
@@ -1687,9 +1731,11 @@ test('saveCourseToFirestore enforces aslab role, unique kode, and supports creat
       }),
       onSnapshot: () => () => {},
       query: () => ({}),
-      runTransaction: async () => undefined,
+      runTransaction: async (_db, run) => run({
+        get: async (ref) => ({ exists: () => store.has(ref.id) }),
+        set: (ref, payload) => { store.set(ref.id, payload); },
+      }),
       serverTimestamp: () => 'SERVER_TS',
-      setDoc: async (ref, payload) => { store.set(ref.id, payload); },
       updateDoc: async (ref, patch) => {
         store.set(ref.id, { ...(store.get(ref.id) ?? {}), ...patch });
       },

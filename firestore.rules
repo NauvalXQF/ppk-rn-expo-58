@@ -333,7 +333,8 @@ service cloud.firestore {
       }
 
       allow read: if isAslab() || isAssignedAsprak(classId) || isAnggotaKelas(classId);
-      allow create: if validClass(request.resource.data);
+      allow create: if validClass(request.resource.data)
+        && activeCourse(request.resource.data.praktikumId);
       allow update: if managesCourse(resource.data.get('praktikumId', null))
         && request.resource.data.praktikumId == resource.data.praktikumId
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['labId'])
